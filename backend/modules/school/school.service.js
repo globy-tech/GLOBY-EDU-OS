@@ -723,8 +723,17 @@ function resolveStudentByActor(school, actor = {}) {
   return (Array.isArray(school.users) ? school.users : []).find((entry) => entry.role === 'student' && [entry.username, entry.email, entry.studentId].some((value) => String(value || '').trim().toLowerCase() === identifier));
 }
 
-function normalizeAssignmentStatus(dueDate, currentStatus) {
-  if (currentStatus && currentStatus !== 'assigned') return currentStatus;
+function normalizeAssignmentStatus(dueDate, currentStatus, submissions = []) {
+  if (Array.isArray(submissions)
+    && submissions.some((entry) => ['submitted', 'late'].includes(String(entry.status || '').toLowerCase()))) {
+    return 'submitted';
+  }
+  if (String(currentStatus || '').toLowerCase() === 'submitted') return 'submitted';
+  if (String(currentStatus || '').toLowerCase() === 'late') {
+    const due = dueDate ? new Date(dueDate) : null;
+    if (!due || Number.isNaN(due.getTime()) || due.getTime() >= Date.now()) return 'assigned';
+  }
+  if (currentStatus && !['assigned', 'late'].includes(String(currentStatus).toLowerCase())) return currentStatus;
   if (!dueDate) return 'assigned';
   const due = new Date(dueDate);
   if (Number.isNaN(due.getTime())) return 'assigned';
@@ -1096,8 +1105,15 @@ function collectSearchText(value, accumulator = []) {
 
 function buildSearchFilter(items, search, status) {
   let filtered = Array.isArray(items) ? [...items] : [];
-  if (status) {
-    filtered = filtered.filter((item) => item.status === status);
+  const normalizedStatus = String(status || '').trim().toLowerCase();
+  if (normalizedStatus) {
+    filtered = filtered.filter((item) =>
+      String(item.status || 'active').trim().toLowerCase() === normalizedStatus
+    );
+  } else {
+    filtered = filtered.filter((item) =>
+      String(item.status || 'active').trim().toLowerCase() !== 'archived'
+    );
   }
   if (search) {
     const lower = search.toLowerCase();
@@ -5259,7 +5275,7 @@ function getClassRecordsForAssignments(school, values) {
   ));
 }
 
-async function archiveSchoolClass(schoolId, entityId, actor, actorRoles) {
+async function archiveSchoolClass(schoolId, entityId, actor, actorRoles, reason = '') {
   if (actorRoles.length && !hasSchoolAuthorityRole(actor)) {
     throw new Error('Only School Authority can archive classes.');
   }
@@ -5272,6 +5288,9 @@ async function archiveSchoolClass(schoolId, entityId, actor, actorRoles) {
   const classRecord = getClassForArchive(school, entityId);
   if (!classRecord) throw new Error('Entity not found');
   assertClassCanBeArchived(school, classRecord);
+  const archivedAt = new Date().toISOString();
+  const archivedBy = String(actor.userId || actor.username || actor.email || '').trim();
+  const archiveReason = String(reason || 'School Authority archive').trim().slice(0, 500);
 
   if (firebaseCore.isFirebaseCoreMode()) {
     const identifier = classRecord.classId || classRecord.id;
@@ -5297,7 +5316,13 @@ async function archiveSchoolClass(schoolId, entityId, actor, actorRoles) {
       return {
         result: { ...currentClass, schoolId, status: 'archived' },
         classUpdatesById: {
-          [classReferences[0].id]: { schoolId, status: 'archived' },
+          [classReferences[0].id]: {
+            schoolId,
+            status: 'archived',
+            archivedAt,
+            archivedBy,
+            archiveReason,
+          },
         },
       };
     });
@@ -5311,7 +5336,7 @@ async function archiveSchoolClass(schoolId, entityId, actor, actorRoles) {
       persistedSchool,
       'classes',
       classRecord.classId || classRecord.id,
-      { status: 'archived' },
+      { status: 'archived', archivedAt, archivedBy, archiveReason },
     );
     if (!archived) throw new Error('Entity not found');
     saveSchoolData(schools);
@@ -5481,14 +5506,109 @@ async function restoreSchoolEntity(schoolId, entityType, entityId, actor = {}) {
   }
   const restoredAt = new Date().toISOString();
   const identifier = getSchoolAccountIdentifier(student, 'students');
+  const classHistory = Array.isArray(student.metadata?.classHistory)
+    ? [...student.metadata.classHistory]
+    : [];
+  const previousClass = classHistory.filter((entry) => entry && (
+    entry.classId || entry.className
+  )).slice(-1)[0] || null;
+  let restoredClassId = null;
+  let restoredClassName = null;
+  if (previousClass) {
+    const classId = String(previousClass.classId || '').trim();
+    const className = String(previousClass.className || '').trim();
+    const priorClass = (Array.isArray(school.classes) ? school.classes : []).find((entry) => {
+      const candidateId = String(entry.classId || entry.id || '').trim();
+      const candidateName = String(entry.name || entry.className || '').trim();
+      return (classId && candidateId.toLowerCase() === classId.toLowerCase())
+        || (className && candidateName.toLowerCase() === className.toLowerCase());
+    });
+    if (!priorClass) {
+      throw new Error('Cannot restore this student because its previous class no longer exists.');
+    }
+    if (String(priorClass.status || 'active').toLowerCase() === 'archived') {
+      throw new Error('Cannot restore this student while its previous class is archived.');
+    }
+    restoredClassId = priorClass.classId || priorClass.id || classId || null;
+    restoredClassName = priorClass.name || priorClass.className || className || null;
+  }
   return updateEntity(schoolId, 'students', identifier, {
     status: 'active',
+    classId: restoredClassId,
+    className: restoredClassName,
     metadata: {
       ...(student.metadata || {}),
       restoredAt,
       restoredBy: String(actor.userId || actor.username || actor.email || ''),
     },
   }, actor);
+}
+
+async function getArchiveDeletionPreview(schoolId, entityType, entityId, actor = {}) {
+  assertArchivedRecordManagementAccess(actor, schoolId);
+  const field = normalizeEntityType(entityType);
+  if (!['classes', 'students'].includes(field)) {
+    throw new Error('Only classes and students have archive deletion previews.');
+  }
+  const school = await getSchoolBySchoolId(schoolId);
+  if (!school) throw new Error('School not found');
+  if (field === 'students') {
+    const student = findSchoolAccount(school, 'students', entityId);
+    if (!student) throw new Error('Entity not found');
+    if (String(student.status || '').toLowerCase() !== 'archived') {
+      throw new Error('Only archived students can be permanently deleted.');
+    }
+    return {
+      entityType: 'students',
+      entityId,
+      blocking: false,
+      dependencies: [{ type: 'student account', label: 'Archived student account', count: 1 }],
+      message: 'Permanent deletion removes the archived student record and linked account data.',
+    };
+  }
+  const classRecord = getClassForArchive(school, entityId);
+  if (!classRecord) throw new Error('Entity not found');
+  if (String(classRecord.status || '').toLowerCase() !== 'archived') {
+    throw new Error('Only archived classes can be permanently deleted.');
+  }
+  const classIds = new Set([classRecord.classId, classRecord.id]
+    .filter(Boolean).map((value) => String(value).trim().toLowerCase()));
+  const classNames = new Set([classRecord.name, classRecord.className]
+    .filter(Boolean).map((value) => String(value).trim().toLowerCase()));
+  const matchesClass = (record) => {
+    const serialized = JSON.stringify(record || {}).toLowerCase();
+    return [...classIds].some((value) => serialized.includes(`"${value}"`) || serialized.includes(value))
+      || [...classNames].some((value) => serialized.includes(`"${value}"`) || serialized.includes(value));
+  };
+  const collectionLabels = {
+    students: 'Students',
+    teachers: 'Teachers',
+    users: 'User records',
+    enrollments: 'Enrollments',
+    attendanceRecords: 'Attendance records',
+    examRecords: 'Exam records',
+    examResults: 'Exam results',
+    reportCards: 'Report cards',
+    admissions: 'Admissions',
+    admissionApplications: 'Admission applications',
+    assignments: 'Assignments',
+    lessons: 'Lessons',
+    academicRecords: 'Academic records',
+  };
+  const dependencies = Object.entries(collectionLabels).flatMap(([fieldName, label]) => {
+    const count = (Array.isArray(school?.[fieldName]) ? school[fieldName] : []).filter(matchesClass).length;
+    return count ? [{ type: fieldName, label, count }] : [];
+  });
+  const blocking = dependencies.length > 0;
+  return {
+    entityType: 'classes',
+    entityId,
+    blocking,
+    dependencies,
+    message: blocking
+      ? 'Deletion is blocked while linked class records remain. Restore or reassign/remove these links first.'
+      : 'No linked class dependencies were found in the current school snapshot.',
+  };
 }
 
 async function permanentlyDeleteArchivedClass(schoolId, entityId, actor, confirmation) {
@@ -5507,8 +5627,47 @@ async function permanentlyDeleteArchivedClass(schoolId, entityId, actor, confirm
   assertClassHasNoHistoricalReferences(school, classRecord);
 
   if (firebaseCore.isFirebaseCoreMode()) {
-    await firebaseCore.deleteById('classes', classRecord.id || `${schoolId}:${identifier}`);
-    return { classId: identifier, permanentlyDeleted: true };
+    return firebaseCore.runClassMutation(schoolId, [identifier], async ({
+      transaction,
+      classRecords,
+      classReferences,
+      getSchoolQuery,
+    }) => {
+      const currentClass = classRecords[0];
+      if (String(currentClass.schoolId || schoolId) !== String(schoolId)) {
+        throw new Error('Class does not belong to this school');
+      }
+      if (String(currentClass.status || '').toLowerCase() !== 'archived') {
+        throw new Error('Only archived classes can be permanently deleted.');
+      }
+      const collectionNames = [
+        'students',
+        'teachers',
+        'users',
+        'enrollments',
+        'attendanceRecords',
+        'examRecords',
+        'examResults',
+        'reportCards',
+        'admissions',
+        'admissionApplications',
+        'assignments',
+        'lessons',
+        'academicRecords',
+      ];
+      const snapshots = await Promise.all(collectionNames.map((name) => (
+        transaction.get(getSchoolQuery(name))
+      )));
+      const schoolRecords = Object.fromEntries(collectionNames.map((name, index) => [
+        name,
+        snapshots[index].docs.map((document) => ({ ...document.data(), id: document.id })),
+      ]));
+      assertClassHasNoHistoricalReferences(schoolRecords, currentClass);
+      return {
+        result: { classId: identifier, permanentlyDeleted: true },
+        classDeleteIds: [classReferences[0].id],
+      };
+    });
   }
   if (prisma && prisma.__stub) {
     const schools = loadSchoolData();
@@ -5549,7 +5708,7 @@ async function deleteEntityUnlocked(schoolId, entityType, entityId, actor = {}, 
     if (options.permanent === true) {
       return permanentlyDeleteArchivedClass(schoolId, entityId, actor, options.confirmation);
     }
-    return archiveSchoolClass(schoolId, entityId, actor, actorRoles);
+    return archiveSchoolClass(schoolId, entityId, actor, actorRoles, options.reason);
   }
   if (field === 'students') {
     const school = await getSchoolBySchoolId(schoolId);
@@ -6004,7 +6163,7 @@ async function updateAssignment(schoolId, assignmentId, updates = {}, actor = {}
     .filter((field) => Object.prototype.hasOwnProperty.call(updates, field))
     .map((field) => [field, updates[field]]));
   Object.assign(assignment, safeUpdates, { updatedAt: new Date().toISOString() });
-  assignment.status = normalizeAssignmentStatus(assignment.dueDate, assignment.status);
+  assignment.status = normalizeAssignmentStatus(assignment.dueDate, assignment.status, assignment.submissions);
   if (firebaseMode) return firebaseCore.saveById('assignments', `${schoolId}:${assignment.id}`, assignment);
   saveSchoolData(schools);
   return assignment;
@@ -6731,6 +6890,7 @@ module.exports = {
   requestStudentDeletion,
   resolveStudentDeletionRequest,
   restoreSchoolEntity,
+  getArchiveDeletionPreview,
   deleteEntity,
   searchEntities,
 };

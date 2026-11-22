@@ -20,7 +20,7 @@ import { matchesAdminSchoolFilter } from './utils/school-management-filters.mjs'
 import { getAdminState } from './pages/admin-state.js';
 import { PlatformAdminPage } from './pages/platform-admin.js';
 import { SchoolDashboardPage, SchoolAuthorityDashboard, TeacherDashboard, StudentDashboard } from './pages/school-dashboard.js';
-import { fetchSchoolSummary, fetchSchoolDetails, updateSchoolDetails, createFeePayment, createSchoolInvoice, createSchoolRefundRequest, startSchoolInvoiceCheckout, verifySchoolInvoicePayment, searchSchoolData, fetchSchoolEntities, createSchoolEntity, resendTeacherInvitation, updateSchoolEntity, deleteSchoolEntity, restoreSchoolEntity, permanentlyDeleteSchoolEntity, requestStudentDeletion, resolveStudentDeletionRequest, fetchAdmissions, createAdmission, updateAdmission, decideAdmission, fetchProgressionPreview, confirmStudentProgression, fetchSchoolCalendar, createSchoolCalendarEvent, updateSchoolCalendarEvent, fetchTeacherAttendanceTasks, fetchAdminDashboardSummary, fetchPlatformAuditLogs, fetchSchoolActivity, fetchAdminSchoolList, fetchArchivedAdminSchools, createAdminSchool, updateAdminSchool, deleteAdminSchool, activateAdminSchool, fetchWorkspaceMessages, fetchMessageRecipients, createWorkspaceMessage, updateWorkspaceMessage, deleteWorkspaceMessage, fetchSupportTickets, createSupportTicket, updateSupportTicket, deleteSupportTicket, fetchAssignments, fetchLessons, createAssignment, createLesson, submitAssignment } from './api/school.js';
+import { fetchSchoolSummary, fetchSchoolDetails, updateSchoolDetails, createFeePayment, createSchoolInvoice, createSchoolRefundRequest, startSchoolInvoiceCheckout, verifySchoolInvoicePayment, searchSchoolData, fetchSchoolEntities, createSchoolEntity, resendTeacherInvitation, updateSchoolEntity, deleteSchoolEntity, restoreSchoolEntity, fetchArchiveDeletionPreview, permanentlyDeleteSchoolEntity, requestStudentDeletion, resolveStudentDeletionRequest, fetchAdmissions, createAdmission, updateAdmission, decideAdmission, fetchProgressionPreview, confirmStudentProgression, fetchSchoolCalendar, createSchoolCalendarEvent, updateSchoolCalendarEvent, fetchTeacherAttendanceTasks, fetchAdminDashboardSummary, fetchPlatformAuditLogs, fetchSchoolActivity, fetchAdminSchoolList, fetchArchivedAdminSchools, createAdminSchool, updateAdminSchool, deleteAdminSchool, activateAdminSchool, fetchWorkspaceMessages, fetchMessageRecipients, createWorkspaceMessage, updateWorkspaceMessage, deleteWorkspaceMessage, fetchSupportTickets, createSupportTicket, updateSupportTicket, deleteSupportTicket, fetchAssignments, fetchLessons, createAssignment, createLesson, submitAssignment } from './api/school.js';
 import { studentLogin, teacherLogin, schoolAuthorityLogin, schoolLogin as apiLogin, firebaseLogin as apiFirebaseLogin, linkFirebaseIdentity, platformAdminLogin, logout as apiLogout, refreshAuthSession, forgotPassword as apiForgot, register as apiRegister, confirmFirebasePasswordReset, changePassword as apiChangePassword } from './api/auth.js';
 import { isFirebaseConfigured, firebaseSignInWithEmail, firebaseSignInWithGoogle, firebaseLinkGoogle, firebaseApplyActionCode, firebaseSignOutUser } from './firebase/firebase-client.js';
 import { buildChangedFieldsPayload, buildSchoolCollectionPayload, buildSchoolEntityPayload, normalizeAttendanceStatus, buildAttendanceRoster, replaceAttendanceSession } from './utils/school-dashboard-actions.js?v=20261022-attendance-history';
@@ -6160,6 +6160,84 @@ function attachSchoolHandlers() {
   }
 
   function initializeArchiveActions() {
+    const applyArchiveFilters = () => {
+      const searchInput = document.getElementById('school-archive-search');
+      const typeFilter = document.getElementById('school-archive-type-filter');
+      const dateFrom = document.getElementById('school-archive-date-from');
+      const dateTo = document.getElementById('school-archive-date-to');
+      const status = document.getElementById('school-archive-filter-status');
+      const search = String(searchInput?.value || '').trim().toLowerCase();
+      const type = String(typeFilter?.value || 'all').toLowerCase();
+      const from = String(dateFrom?.value || '');
+      const to = String(dateTo?.value || '');
+      let visible = 0;
+      document.querySelectorAll('[data-school-archive-row]').forEach((row) => {
+        const matchesSearch = !search
+          || String(row.getAttribute('data-school-archive-search-text') || '').includes(search);
+        const matchesType = type === 'all'
+          || String(row.getAttribute('data-school-archive-record-type') || '') === type;
+        const archivedDate = String(row.getAttribute('data-school-archive-date') || '');
+        const matchesDate = (!from || (archivedDate && archivedDate >= from))
+          && (!to || (archivedDate && archivedDate <= to));
+        const show = matchesSearch && matchesType && matchesDate;
+        row.hidden = !show;
+        if (show) visible += 1;
+      });
+      if (status) status.textContent = visible === 1 ? '1 archived record shown.' : `${visible} archived records shown.`;
+    };
+    document.getElementById('school-archive-search')?.addEventListener('input', applyArchiveFilters);
+    document.getElementById('school-archive-type-filter')?.addEventListener('change', applyArchiveFilters);
+    document.getElementById('school-archive-date-from')?.addEventListener('change', applyArchiveFilters);
+    document.getElementById('school-archive-date-to')?.addEventListener('change', applyArchiveFilters);
+
+    const updateSelectionStatus = () => {
+      const selected = document.querySelectorAll('[data-school-archive-select]:checked');
+      const status = document.getElementById('school-archive-selection-status');
+      if (status) status.textContent = selected.length
+        ? `${selected.length} archive record${selected.length === 1 ? '' : 's'} selected.`
+        : 'No records selected.';
+    };
+    document.querySelectorAll('[data-school-archive-select]').forEach((checkbox) => {
+      checkbox.addEventListener('change', updateSelectionStatus);
+    });
+    document.getElementById('school-archive-select-visible')?.addEventListener('change', (event) => {
+      document.querySelectorAll('[data-school-archive-row]:not([hidden]) [data-school-archive-select]').forEach((checkbox) => {
+        checkbox.checked = event.target.checked;
+      });
+      updateSelectionStatus();
+    });
+    document.getElementById('school-archive-restore-selected')?.addEventListener('click', async (event) => {
+      const button = event.currentTarget;
+      const selected = [...document.querySelectorAll('[data-school-archive-select]:checked')];
+      if (!selected.length) {
+        alert('Select at least one archived record to restore.');
+        return;
+      }
+      if (!confirm(`Restore ${selected.length} selected archive record${selected.length === 1 ? '' : 's'}?`)) return;
+      const schoolId = localStorage.getItem('globyedu_schoolId');
+      const token = getAccessToken();
+      if (!schoolId || !token) return;
+      button.disabled = true;
+      const failures = [];
+      let restored = 0;
+      for (const checkbox of selected) {
+        const type = checkbox.getAttribute('data-school-archive-type');
+        const id = checkbox.getAttribute('data-school-archive-id');
+        const result = await restoreSchoolEntity(token, schoolId, type, id);
+        if (result.ok && result.data?.status !== 'ok') failures.push(`${id}: Unable to restore record.`);
+        else if (result.ok) restored += 1;
+        else failures.push(`${id}: ${result.data?.message || 'Unable to restore record.'}`);
+      }
+      button.disabled = false;
+      if (failures.length) {
+        alert(`Restored ${restored} record${restored === 1 ? '' : 's'}.\n${failures.join('\n')}`);
+      } else {
+        alert(`Restored ${restored} selected record${restored === 1 ? '' : 's'} successfully.`);
+      }
+      renderSchoolDashboardPage('archive', ++routeGeneration);
+    });
+    applyArchiveFilters();
+
     document.addEventListener('click', async (event) => {
       const button = event.target.closest('[data-school-archive-action]');
       if (!button) return;
@@ -6183,7 +6261,21 @@ function attachSchoolHandlers() {
       }
 
       const label = button.getAttribute('data-school-archive-label') || entityId;
-      if (!confirm(`Permanently delete ${entityType === 'classes' ? 'class' : 'student'} "${label}"? This cannot be undone.`)) return;
+      const previewResult = await fetchArchiveDeletionPreview(token, schoolId, entityType, entityId);
+      if (!previewResult.ok || previewResult.data?.status !== 'ok') {
+        alert(previewResult.data?.message || 'Unable to preview archive deletion dependencies.');
+        return;
+      }
+      const preview = previewResult.data.preview || {};
+      const dependencySummary = Array.isArray(preview.dependencies) && preview.dependencies.length
+        ? preview.dependencies.map((dependency) => `${dependency.label}: ${dependency.count}`).join('\n')
+        : 'No linked dependencies found.';
+      const previewMessage = `${preview.message || 'Permanent deletion review'}\n\n${dependencySummary}`;
+      if (preview.blocking) {
+        alert(`Permanent deletion is blocked.\n\n${previewMessage}`);
+        return;
+      }
+      if (!confirm(`Permanently delete ${entityType === 'classes' ? 'class' : 'student'} "${label}"? This cannot be undone.\n\n${previewMessage}`)) return;
       const confirmation = prompt(`Type ${entityId} to permanently delete this record.`);
       if (confirmation !== entityId) return;
       const result = await permanentlyDeleteSchoolEntity(token, schoolId, entityType, entityId, confirmation);
@@ -7910,7 +8002,7 @@ function showAdminForm(title, fields, { submitLabel = 'Save Changes', onSave, fi
           return `
             <label class="block text-sm text-slate-700">
               ${field.label}
-              <textarea id="admin-form-${field.name}" rows="${field.rows || 4}" placeholder="${field.placeholder || ''}" class="mt-3 w-full rounded-3xl border border-slate-200 bg-slate-50 px-4 py-3 outline-none transition focus:border-sky-400 focus:ring-2 focus:ring-sky-100" ${field.required ? 'required' : ''}>${field.value || ''}</textarea>
+              <textarea id="admin-form-${field.name}" rows="${field.rows || 4}" placeholder="${field.placeholder || ''}" class="mt-3 w-full rounded-3xl border border-slate-200 bg-slate-50 px-4 py-3 outline-none transition focus:border-sky-400 focus:ring-2 focus:ring-sky-100" ${field.required ? 'required' : ''}>${escapeHtml(field.value || '')}</textarea>
             </label>
           `;
         }
@@ -7933,11 +8025,11 @@ function showAdminForm(title, fields, { submitLabel = 'Save Changes', onSave, fi
                 const isSelected = field.multiple
                   ? selectedValues.some((selected) => String(selected) === stringValue)
                   : String(option.value ?? '') === String(field.value ?? '');
-                return `<option value="${stringValue}" ${isSelected ? 'selected' : ''}>${option.label ?? option.value ?? 'Option'}</option>`;
+                return `<option value="${escapeHtml(stringValue)}" ${isSelected ? 'selected' : ''}>${escapeHtml(option.label ?? option.value ?? 'Option')}</option>`;
               };
           const options = Array.isArray(field.options) && field.options.length
             ? field.options.map((option) => Array.isArray(option.options)
-              ? `<optgroup label="${option.label}">${option.options.map(renderOption).join('')}</optgroup>`
+              ? `<optgroup label="${escapeHtml(option.label)}">${option.options.map(renderOption).join('')}</optgroup>`
               : renderOption(option)).join('')
             : '<option value="">Select an option</option>';
           return `
@@ -7953,7 +8045,7 @@ function showAdminForm(title, fields, { submitLabel = 'Save Changes', onSave, fi
         return `
           <label class="block text-sm text-slate-700">
             ${field.label}
-            <input id="admin-form-${field.name}" type="${field.type || 'text'}" value="${field.value || ''}" placeholder="${field.placeholder || ''}" class="mt-3 w-full rounded-3xl border border-slate-200 bg-slate-50 px-4 py-3 outline-none transition focus:border-sky-400 focus:ring-2 focus:ring-sky-100" ${field.required ? 'required' : ''} ${field.disabled ? 'disabled' : ''} />
+            <input id="admin-form-${field.name}" type="${field.type || 'text'}" value="${escapeHtml(field.value || '')}" placeholder="${field.placeholder || ''}" class="mt-3 w-full rounded-3xl border border-slate-200 bg-slate-50 px-4 py-3 outline-none transition focus:border-sky-400 focus:ring-2 focus:ring-sky-100" ${field.required ? 'required' : ''} ${field.disabled ? 'disabled' : ''} />
           </label>
         `;
       })

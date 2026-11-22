@@ -905,6 +905,9 @@ test('class archival preserves history and requires current students and teacher
   const reloaded = await schoolService.getSchoolBySchoolId(school.schoolId);
 
   expect(archived.status).toBe('archived');
+  expect(archived.archivedAt).toBeTruthy();
+  expect(archived.archivedBy).toBe(authority.userId || authority.username || authority.email || '');
+  expect(archived.archiveReason).toBe('School Authority archive');
   expect(reloaded.classes.find((entry) => entry.classId === classRecord.classId).status).toBe('archived');
   expect(reloaded.students.some((entry) => entry.studentId === student.studentId)).toBe(true);
   expect(reloaded.attendanceRecords).toEqual([expect.objectContaining({ studentId: student.studentId, classId: classRecord.classId })]);
@@ -912,6 +915,54 @@ test('class archival preserves history and requires current students and teacher
     fullName: 'New Student',
     classId: classRecord.classId,
   }, authority)).rejects.toThrow('Students cannot be enrolled in an archived class.');
+});
+
+test('Firebase permanent class deletion rechecks dependencies inside the class transaction', async () => {
+  const schoolId = 'firebase-permanent-class-school';
+  const authority = { roles: ['school_authority'], tenantId: schoolId };
+  const school = {
+    schoolId,
+    status: 'active',
+    classes: [{ classId: 'class-a', id: 'class-a', name: 'Class A', status: 'archived' }],
+  };
+  jest.spyOn(firebaseCore, 'isFirebaseCoreMode').mockReturnValue(true);
+  jest.spyOn(firebaseCore, 'getSchoolAggregate').mockResolvedValue(school);
+  const transaction = {
+    get: jest.fn(async () => ({ docs: [] })),
+  };
+  const runClassMutation = jest.spyOn(firebaseCore, 'runClassMutation').mockImplementation(async (
+    requestedSchoolId,
+    classIds,
+    operation,
+  ) => {
+    const updates = await operation({
+      transaction,
+      classRecords: [{ schoolId, classId: 'class-a', id: 'school-id:class-a', name: 'Class A', status: 'archived' }],
+      classReferences: [{ id: 'school-id:class-a' }],
+      getSchoolQuery: () => ({ collectionName: 'mock-query' }),
+    });
+    return updates.result;
+  });
+
+  await expect(schoolService.deleteEntity(
+    schoolId,
+    'classes',
+    'class-a',
+    authority,
+    { permanent: true, confirmation: 'class-a' },
+  )).resolves.toMatchObject({ classId: 'class-a', permanentlyDeleted: true });
+  expect(runClassMutation).toHaveBeenCalledWith(schoolId, ['class-a'], expect.any(Function));
+
+  transaction.get.mockImplementation(async () => ({
+    docs: [{ data: () => ({ schoolId, classId: 'class-a', studentId: 'STU-1' }) }],
+  }));
+  await expect(schoolService.deleteEntity(
+    schoolId,
+    'classes',
+    'class-a',
+    authority,
+    { permanent: true, confirmation: 'class-a' },
+  )).rejects.toThrow('historical records');
 });
 
 test('class archival cannot race with a concurrent enrollment', async () => {
@@ -1542,8 +1593,8 @@ test('student archival and restore preserve account history and enforce school o
   );
   expect(restored).toMatchObject({
     status: 'active',
-    classId: null,
-    className: null,
+    classId: classRecord.classId,
+    className: classRecord.name,
     metadata: expect.objectContaining({
       archivedAt: archived.metadata.archivedAt,
       restoredBy: '',
@@ -1562,6 +1613,94 @@ test('student archival and restore preserve account history and enforce school o
     student.studentId,
     { roles: ['school_authority'], tenantId: 'another-school' },
   )).rejects.toThrow('Tenant mismatch');
+});
+
+test('archive deletion preview reports authoritative class dependencies', async () => {
+  fs.writeFileSync(schoolsFile, JSON.stringify({ schools: [] }, null, 2), 'utf8');
+  const school = await schoolService.createSchool({ name: 'Archive Dependency Preview School' });
+  const classRecord = await schoolService.createEntity(school.schoolId, 'classes', { name: 'Preview Class' });
+  const authority = { roles: ['school_authority'], tenantId: school.schoolId, userId: 'authority-preview' };
+  await schoolService.deleteEntity(school.schoolId, 'classes', classRecord.classId, authority);
+
+  const preview = await schoolService.getArchiveDeletionPreview(
+    school.schoolId,
+    'classes',
+    classRecord.classId,
+    authority,
+  );
+  expect(preview).toMatchObject({
+    entityType: 'classes',
+    entityId: classRecord.classId,
+    blocking: false,
+  });
+  expect(preview.message).toContain('No linked class dependencies');
+});
+
+test('student restore rejects a missing or archived previous class', async () => {
+  fs.writeFileSync(schoolsFile, JSON.stringify({ schools: [] }, null, 2), 'utf8');
+  const school = await schoolService.createSchool({ name: 'Student Restore Dependency School' });
+  const classRecord = await schoolService.createEntity(school.schoolId, 'classes', { name: 'Restore Dependency Class' });
+  const student = await schoolService.createEntity(school.schoolId, 'students', {
+    fullName: 'Restore Dependency Student',
+    email: 'restore-dependency@student.test',
+    classId: classRecord.classId,
+    className: classRecord.name,
+  });
+  const authority = { roles: ['school_authority'], tenantId: school.schoolId };
+  await schoolService.deleteEntity(school.schoolId, 'students', student.studentId, authority, {
+    confirmation: student.studentId,
+  });
+
+  await schoolService.updateEntity(school.schoolId, 'classes', classRecord.classId, { status: 'archived' }, authority);
+  await expect(schoolService.restoreSchoolEntity(
+    school.schoolId,
+    'students',
+    student.studentId,
+    authority,
+  )).rejects.toThrow('previous class is archived');
+
+  await schoolService.restoreSchoolEntity(
+    school.schoolId,
+    'classes',
+    classRecord.classId,
+    authority,
+  );
+  await schoolService.deleteEntity(
+    school.schoolId,
+    'classes',
+    classRecord.classId,
+    authority,
+  );
+});
+
+test('archived entities are excluded from default active entity lists', async () => {
+  fs.writeFileSync(schoolsFile, JSON.stringify({ schools: [] }, null, 2), 'utf8');
+  const school = await schoolService.createSchool({ name: 'Archive Filtering School' });
+  const active = await schoolService.createEntity(school.schoolId, 'students', {
+    fullName: 'Active Student',
+    email: 'active-archive-filter@student.test',
+  });
+  const archived = await schoolService.createEntity(school.schoolId, 'students', {
+    fullName: 'Archived Student',
+    email: 'archived-filter@student.test',
+  });
+  const authority = { roles: ['school_authority'], tenantId: school.schoolId };
+  await schoolService.deleteEntity(school.schoolId, 'students', archived.studentId, authority, {
+    confirmation: archived.studentId,
+  });
+
+  const defaultList = await schoolService.getEntities(school.schoolId, 'students', {}, authority);
+  const archivedList = await schoolService.getEntities(
+    school.schoolId,
+    'students',
+    { status: 'archived' },
+    authority,
+  );
+
+  expect(defaultList.items.map((item) => item.studentId)).toContain(active.studentId);
+  expect(defaultList.items.map((item) => item.studentId)).not.toContain(archived.studentId);
+  expect(archivedList.items.map((item) => item.studentId)).toContain(archived.studentId);
+  expect(archivedList.items.map((item) => item.studentId)).not.toContain(active.studentId);
 });
 
 test('class archive restore and permanent deletion retain history and enforce confirmation', async () => {

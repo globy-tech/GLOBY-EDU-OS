@@ -119,9 +119,13 @@ async function putJson(url, body, token, { queueOffline = true } = {}) {
   }
 }
 
-async function deleteJson(url, token, body = null) {
-  const queued = await queueRequest('DELETE', url, body);
-  if (queued) return queued;
+async function deleteJson(url, token, body = null, { queueOffline = true } = {}) {
+  if (queueOffline) {
+    const queued = await queueRequest('DELETE', url, body);
+    if (queued) return queued;
+  } else if (!isOnline()) {
+    return { ok: false, status: 0, data: { status: 'error', message: 'This operation requires an active connection and was not queued.' } };
+  }
 
   const headers = { 'Content-Type': 'application/json' };
   if (token) headers.Authorization = `Bearer ${token}`;
@@ -135,7 +139,11 @@ async function deleteJson(url, token, body = null) {
     const data = await res.json().catch(() => null);
     return handleUnauthorized({ ok: res.ok, status: res.status, data });
   } catch (error) {
-    return queueRequest('DELETE', url, body);
+    return queueOffline ? queueRequest('DELETE', url, body) : {
+      ok: false,
+      status: 0,
+      data: { status: 'error', message: error.message || 'Network request failed.' },
+    };
   }
 }
 
@@ -207,11 +215,11 @@ export async function confirmStudentProgression(token, schoolId, payload) {
 }
 
 export async function updateSchoolDetails(token, schoolId, payload) {
-  return putJson(`/api/v1/schools/${encodeURIComponent(schoolId)}`, payload, token);
+  return putJson(`/api/v1/schools/${encodeURIComponent(schoolId)}`, payload, token, { queueOffline: false });
 }
 
 export async function createFeePayment(token, schoolId, payload) {
-  return postJson(`/api/v1/schools/${encodeURIComponent(schoolId)}/payments`, payload, token);
+  return postJson(`/api/v1/schools/${encodeURIComponent(schoolId)}/payments`, payload, token, { queueOffline: false });
 }
 
 export async function createSchoolInvoice(token, schoolId, payload, idempotencyKey) {
@@ -329,7 +337,7 @@ export async function fetchSchoolEntities(token, schoolId, entityType, query = {
 }
 
 export async function createSchoolEntity(token, schoolId, entityType, payload) {
-  return postJson(`/api/v1/schools/${encodeURIComponent(schoolId)}/entities/${encodeURIComponent(entityType)}`, payload, token);
+  return postJson(`/api/v1/schools/${encodeURIComponent(schoolId)}/entities/${encodeURIComponent(entityType)}`, payload, token, { queueOffline: false });
 }
 
 export async function resendTeacherInvitation(token, schoolId, teacherId) {
@@ -337,18 +345,26 @@ export async function resendTeacherInvitation(token, schoolId, teacherId) {
 }
 
 export async function updateSchoolEntity(token, schoolId, entityType, entityId, payload) {
-  return putJson(`/api/v1/schools/${encodeURIComponent(schoolId)}/entities/${encodeURIComponent(entityType)}/${encodeURIComponent(entityId)}`, payload, token);
+  return putJson(`/api/v1/schools/${encodeURIComponent(schoolId)}/entities/${encodeURIComponent(entityType)}/${encodeURIComponent(entityId)}`, payload, token, { queueOffline: false });
 }
 
 export async function deleteSchoolEntity(token, schoolId, entityType, entityId, confirmation = '') {
   const body = confirmation ? { confirmation } : null;
-  return deleteJson(`/api/v1/schools/${encodeURIComponent(schoolId)}/entities/${encodeURIComponent(entityType)}/${encodeURIComponent(entityId)}`, token, body);
+  return deleteJson(`/api/v1/schools/${encodeURIComponent(schoolId)}/entities/${encodeURIComponent(entityType)}/${encodeURIComponent(entityId)}`, token, body, { queueOffline: false });
 }
 
 export async function restoreSchoolEntity(token, schoolId, entityType, entityId) {
   return postJson(
     `/api/v1/schools/${encodeURIComponent(schoolId)}/entities/${encodeURIComponent(entityType)}/${encodeURIComponent(entityId)}/restore`,
     {},
+    token,
+    { queueOffline: false },
+  );
+}
+
+export async function fetchArchiveDeletionPreview(token, schoolId, entityType, entityId) {
+  return getJson(
+    `/api/v1/schools/${encodeURIComponent(schoolId)}/entities/${encodeURIComponent(entityType)}/${encodeURIComponent(entityId)}/archive-preview`,
     token,
   );
 }
@@ -358,6 +374,7 @@ export async function permanentlyDeleteSchoolEntity(token, schoolId, entityType,
     `/api/v1/schools/${encodeURIComponent(schoolId)}/entities/${encodeURIComponent(entityType)}/${encodeURIComponent(entityId)}/permanent`,
     token,
     { confirmation },
+    { queueOffline: false },
   );
 }
 
@@ -366,6 +383,7 @@ export async function requestStudentDeletion(token, schoolId, studentId, reason 
     `/api/v1/schools/${encodeURIComponent(schoolId)}/entities/students/${encodeURIComponent(studentId)}/deletion-request`,
     { reason },
     token,
+    { queueOffline: false },
   );
 }
 
@@ -374,6 +392,7 @@ export async function resolveStudentDeletionRequest(token, schoolId, studentId, 
     `/api/v1/schools/${encodeURIComponent(schoolId)}/entities/students/${encodeURIComponent(studentId)}/deletion-request`,
     { decision, confirmation },
     token,
+    { queueOffline: false },
   );
 }
 
@@ -383,11 +402,11 @@ export async function fetchAssignments(token, schoolId, query = {}) {
 }
 
 export async function createAssignment(token, schoolId, payload) {
-  return postJson(`/api/v1/schools/${encodeURIComponent(schoolId)}/assignments`, payload, token);
+  return postJson(`/api/v1/schools/${encodeURIComponent(schoolId)}/assignments`, payload, token, { queueOffline: false });
 }
 
 export async function submitAssignment(token, schoolId, assignmentId, payload) {
-  return postJson(`/api/v1/schools/${encodeURIComponent(schoolId)}/assignments/${encodeURIComponent(assignmentId)}/submissions`, payload, token);
+  return postJson(`/api/v1/schools/${encodeURIComponent(schoolId)}/assignments/${encodeURIComponent(assignmentId)}/submissions`, payload, token, { queueOffline: false });
 }
 
 export async function fetchLessons(token, schoolId, query = {}) {
@@ -396,7 +415,7 @@ export async function fetchLessons(token, schoolId, query = {}) {
 }
 
 export async function createLesson(token, schoolId, payload) {
-  return postJson(`/api/v1/schools/${encodeURIComponent(schoolId)}/lessons`, payload, token);
+  return postJson(`/api/v1/schools/${encodeURIComponent(schoolId)}/lessons`, payload, token, { queueOffline: false });
 }
 
 export async function fetchWorkspaceMessages(token, schoolId, query = {}) {

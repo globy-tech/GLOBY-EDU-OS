@@ -73,6 +73,52 @@ describe('school authority workspace', () => {
     expect(mainSource).toContain("{ name: 'studentId', label: 'Student', type: 'select', options: studentOptions, required: true }");
   });
 
+  it('requires an active connection for School Authority writes and destructive entity actions', () => {
+    const apiSource = fs.readFileSync(path.join(__dirname, '..', 'frontend', 'marketing', 'src', 'api', 'school.js'), 'utf8');
+
+    expect(apiSource).toContain("export async function updateSchoolDetails(token, schoolId, payload)");
+    expect(apiSource).toContain("export async function createFeePayment(token, schoolId, payload)");
+    expect(apiSource).toContain("export async function createSchoolEntity(token, schoolId, entityType, payload)");
+    expect(apiSource).toContain("export async function updateSchoolEntity(token, schoolId, entityType, entityId, payload)");
+    expect(apiSource).toContain("export async function deleteSchoolEntity(token, schoolId, entityType, entityId, confirmation = '')");
+    expect(apiSource).toContain("export async function permanentlyDeleteSchoolEntity(token, schoolId, entityType, entityId, confirmation)");
+    expect(apiSource).toMatch(/createFeePayment[\s\S]*?queueOffline: false/);
+    expect(apiSource).toMatch(/createSchoolEntity[\s\S]*?queueOffline: false/);
+    expect(apiSource).toMatch(/updateSchoolEntity[\s\S]*?queueOffline: false/);
+    expect(apiSource).toMatch(/deleteSchoolEntity[\s\S]*?queueOffline: false/);
+    expect(apiSource).toMatch(/permanentlyDeleteSchoolEntity[\s\S]*?queueOffline: false/);
+  });
+
+  it('requires an active connection for archive and restore mutations', () => {
+    const apiSource = fs.readFileSync(path.join(__dirname, '..', 'frontend', 'marketing', 'src', 'api', 'school.js'), 'utf8');
+    const dashboardSource = fs.readFileSync(path.join(__dirname, '..', 'frontend', 'marketing', 'src', 'pages', 'school-dashboard.js'), 'utf8');
+    const mainSource = fs.readFileSync(path.join(__dirname, '..', 'frontend', 'marketing', 'src', 'main.js'), 'utf8');
+
+    expect(apiSource).toMatch(/restoreSchoolEntity[\s\S]*?queueOffline: false/);
+    expect(apiSource).toContain('export async function fetchArchiveDeletionPreview');
+    expect(dashboardSource).toContain('id="school-archive-date-from"');
+    expect(dashboardSource).toContain('id="school-archive-date-to"');
+    expect(dashboardSource).toContain('id="school-archive-restore-selected"');
+    expect(dashboardSource).toContain('Archived by unavailable for older records');
+    expect(mainSource).toContain('fetchArchiveDeletionPreview(token, schoolId, entityType, entityId)');
+    expect(mainSource).toContain('Permanent deletion is blocked.');
+    expect(mainSource).toContain('school-archive-restore-selected');
+    expect(dashboardSource).toContain('id="school-archive-search"');
+    expect(dashboardSource).toContain('id="school-archive-type-filter"');
+    expect(dashboardSource).toContain('data-school-archive-row');
+    expect(mainSource).toContain("document.getElementById('school-archive-search')?.addEventListener('input', applyArchiveFilters)");
+  });
+
+  it('requires an active connection for teacher assignments, submissions, lessons, and deletion requests', () => {
+    const apiSource = fs.readFileSync(path.join(__dirname, '..', 'frontend', 'marketing', 'src', 'api', 'school.js'), 'utf8');
+
+    expect(apiSource).toMatch(/createAssignment[\s\S]*?queueOffline: false/);
+    expect(apiSource).toMatch(/submitAssignment[\s\S]*?queueOffline: false/);
+    expect(apiSource).toMatch(/createLesson[\s\S]*?queueOffline: false/);
+    expect(apiSource).toMatch(/requestStudentDeletion[\s\S]*?queueOffline: false/);
+    expect(apiSource).toMatch(/resolveStudentDeletionRequest[\s\S]*?queueOffline: false/);
+  });
+
   it('keeps school dashboard content usable on phones and tablets', () => {
     const dashboardSource = fs.readFileSync(path.join(__dirname, '..', 'frontend', 'marketing', 'src', 'pages', 'school-dashboard.js'), 'utf8');
     const styles = fs.readFileSync(path.join(__dirname, '..', 'frontend', 'marketing', 'src', 'styles.css'), 'utf8');
@@ -147,6 +193,15 @@ describe('school authority workspace', () => {
     expect(dashboardSource).toContain('id="school-settings-analytics"');
     expect(dashboardSource).toContain('<select');
     expect(dashboardSource).not.toContain('id="school-settings-theme" value=');
+  });
+
+  it('does not display fabricated School Authority session or device counts', () => {
+    const dashboardSource = fs.readFileSync(path.join(__dirname, '..', 'frontend', 'marketing', 'src', 'pages', 'school-dashboard.js'), 'utf8');
+
+    expect(dashboardSource).not.toContain('2 active sessions');
+    expect(dashboardSource).not.toContain('trusted mobile device');
+    expect(dashboardSource).not.toContain('can be synced to the backend later');
+    expect(dashboardSource).toContain('Device details are not available in this workspace');
   });
 
   it('stores a workspace notification when a new school is created', () => {

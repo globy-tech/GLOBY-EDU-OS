@@ -936,6 +936,20 @@ router.put('/:schoolId/entities/students/:studentId/deletion-request', authMiddl
   }
 });
 
+router.get('/:schoolId/entities/:entityType/:entityId/archive-preview', authMiddleware, tenantMiddleware, roleGuard(['school_head', 'school_authority', 'super_admin']), async (req, res) => {
+  try {
+    const preview = await schoolService.getArchiveDeletionPreview(
+      req.params.schoolId,
+      req.params.entityType,
+      req.params.entityId,
+      req.user || {},
+    );
+    return res.json({ status: 'ok', preview });
+  } catch (err) {
+    return res.status(400).json({ status: 'error', message: err.message });
+  }
+});
+
 router.post('/:schoolId/entities/:entityType/:entityId/restore', authMiddleware, tenantMiddleware, roleGuard(['school_head', 'school_authority', 'super_admin']), async (req, res) => {
   try {
     const { schoolId, entityType, entityId } = req.params;
@@ -978,6 +992,7 @@ router.delete('/:schoolId/entities/:entityType/:entityId', authMiddleware, tenan
     const { schoolId, entityType, entityId } = req.params;
     const entity = await schoolService.deleteEntity(schoolId, entityType, entityId, req.user, {
       confirmation: req.body?.confirmation,
+      reason: req.body?.reason,
     });
     if (['students', 'teachers'].includes(entityType)) {
       await auditSchoolAction(req, { action: `${entityType.slice(0, -1)}.archived`, resourceType: entityType.slice(0, -1), resourceId: entityId });

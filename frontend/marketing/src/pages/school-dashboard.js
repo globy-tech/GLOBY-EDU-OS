@@ -384,8 +384,8 @@ export function SchoolDashboardPage(summary = {}, section = 'overview', sectionD
         <div class="rounded-4xl border border-slate-200 bg-slate-50 p-6 shadow-sm">
           <p class="text-sm font-semibold text-slate-900">Security and devices</p>
           <div class="mt-4 space-y-3">
-            <div class="rounded-2xl border border-slate-200 bg-white p-4 text-sm text-slate-600">Login devices: 2 active sessions on this browser and one trusted mobile device.</div>
-            <div class="rounded-2xl border border-slate-200 bg-white p-4 text-sm text-slate-600">Activity history: your recent workspace actions are tracked locally for continuity and can be synced to the backend later.</div>
+            <div class="rounded-2xl border border-slate-200 bg-white p-4 text-sm text-slate-600">Active sessions are managed securely during sign-in and logout. Device details are not available in this workspace.</div>
+            <div class="rounded-2xl border border-slate-200 bg-white p-4 text-sm text-slate-600">Recent workspace actions are available through the Activity section; account-wide device history is not connected yet.</div>
           </div>
         </div>
       </div>
@@ -696,6 +696,25 @@ export function SchoolDashboardPage(summary = {}, section = 'overview', sectionD
           <p class="text-sm uppercase tracking-[0.3em] text-slate-500">School Archive</p>
           <h2 class="mt-2 text-2xl font-semibold text-slate-900">Archived classes and students</h2>
           <p class="mt-2 text-sm text-slate-600">Restore records when needed. Permanent deletion is irreversible and is blocked when class history or student, staff, or academic records still refer to the class.</p>
+          <div class="mt-4 flex flex-col gap-3 sm:flex-row">
+            <label class="flex-1 text-sm font-semibold text-slate-700">Search archives
+              <input id="school-archive-search" type="search" placeholder="Name or ID" class="mt-2 w-full rounded-2xl border border-slate-200 bg-slate-50 px-4 py-3 font-normal" />
+            </label>
+            <label class="text-sm font-semibold text-slate-700 sm:w-48">Record type
+              <select id="school-archive-type-filter" class="mt-2 w-full rounded-2xl border border-slate-200 bg-slate-50 px-4 py-3 font-normal">
+                <option value="all">All records</option>
+                <option value="students">Students</option>
+                <option value="classes">Classes</option>
+              </select>
+            </label>
+            <label class="text-sm font-semibold text-slate-700 sm:w-40">Archived from
+              <input id="school-archive-date-from" type="date" class="mt-2 w-full rounded-2xl border border-slate-200 bg-slate-50 px-3 py-3 font-normal" />
+            </label>
+            <label class="text-sm font-semibold text-slate-700 sm:w-40">Archived to
+              <input id="school-archive-date-to" type="date" class="mt-2 w-full rounded-2xl border border-slate-200 bg-slate-50 px-3 py-3 font-normal" />
+            </label>
+          </div>
+          <p id="school-archive-filter-status" class="mt-3 text-sm text-slate-600" role="status" aria-live="polite"></p>
         </div>
         <div class="rounded-4xl border border-slate-200 bg-slate-50 p-6 shadow-sm">
           ${(() => {
@@ -706,6 +725,8 @@ export function SchoolDashboardPage(summary = {}, section = 'overview', sectionD
                 label: record.fullName || record.name || record.studentId || record.email || 'Student',
                 identifier: record.studentId || record.id || record.email || record.username,
                 archivedAt: record.metadata?.archivedAt,
+                archivedBy: record.metadata?.archivedBy,
+                archiveReason: record.metadata?.archiveReason,
               }));
             const archivedClasses = classes
               .filter((record) => String(record.status || '').toLowerCase() === 'archived')
@@ -714,19 +735,30 @@ export function SchoolDashboardPage(summary = {}, section = 'overview', sectionD
                 label: record.name || record.className || record.classId || 'Class',
                 identifier: record.classId || record.id,
                 archivedAt: record.archivedAt,
+                archivedBy: record.archivedBy,
+                archiveReason: record.archiveReason,
               }));
             const records = [...archivedStudents, ...archivedClasses].filter((record) => record.identifier);
             if (!records.length) {
               return '<p class="rounded-2xl border border-dashed border-slate-300 bg-white p-6 text-sm text-slate-600">There are no archived classes or students.</p>';
             }
             return `<div class="max-w-full overflow-x-auto" role="region" aria-label="Archived school records" tabindex="0">
+              <div class="mb-3 flex flex-wrap items-center gap-3">
+                <button type="button" id="school-archive-restore-selected" class="rounded-full border border-emerald-200 bg-emerald-50 px-4 py-2 text-sm font-semibold text-emerald-700">Restore selected</button>
+                <span id="school-archive-selection-status" class="text-sm text-slate-600">No records selected.</span>
+              </div>
               <table class="min-w-full divide-y divide-slate-200 text-sm text-slate-700">
-                <thead class="bg-slate-100"><tr><th class="px-4 py-3 text-left">Record</th><th class="px-4 py-3 text-left">Type</th><th class="px-4 py-3 text-left">Archived</th><th class="px-4 py-3 text-left">Actions</th></tr></thead>
+                <thead class="bg-slate-100"><tr><th class="px-4 py-3 text-left"><input id="school-archive-select-visible" type="checkbox" aria-label="Select visible archived records" /></th><th class="px-4 py-3 text-left">Record</th><th class="px-4 py-3 text-left">Type</th><th class="px-4 py-3 text-left">Archived</th><th class="px-4 py-3 text-left">Actions</th></tr></thead>
                 <tbody class="divide-y divide-slate-200 bg-white">
-                  ${records.map((record) => `<tr>
+                  ${records.map((record) => `<tr data-school-archive-row data-school-archive-date="${escapeHtml(record.archivedAt ? String(record.archivedAt).slice(0, 10) : '')}" data-school-archive-record-type="${record.type}" data-school-archive-search-text="${escapeHtml(`${record.label} ${record.identifier}`.toLowerCase())}">
+                    <td class="px-4 py-4"><input type="checkbox" data-school-archive-select data-school-archive-type="${record.type}" data-school-archive-id="${escapeHtml(record.identifier)}" aria-label="Select ${escapeHtml(record.label)}" /></td>
                     <td class="px-4 py-4 font-semibold text-slate-900">${escapeHtml(record.label)}<span class="block text-xs font-normal text-slate-500">${escapeHtml(record.identifier)}</span></td>
                     <td class="px-4 py-4">${record.type === 'classes' ? 'Class' : 'Student'}</td>
-                    <td class="px-4 py-4">${escapeHtml(record.archivedAt ? String(record.archivedAt).slice(0, 10) : '—')}</td>
+                    <td class="px-4 py-4">
+                      ${escapeHtml(record.archivedAt ? String(record.archivedAt).slice(0, 10) : 'Date unavailable')}
+                      ${record.archivedBy ? `<span class="block text-xs text-slate-500">By ${escapeHtml(record.archivedBy)}</span>` : '<span class="block text-xs text-slate-500">Archived by unavailable for older records</span>'}
+                      ${record.archiveReason ? `<span class="block text-xs text-slate-500">Reason: ${escapeHtml(record.archiveReason)}</span>` : ''}
+                    </td>
                     <td class="px-4 py-4"><div class="flex flex-wrap gap-2">
                       <button type="button" data-school-archive-action="restore" data-school-archive-type="${record.type}" data-school-archive-id="${escapeHtml(record.identifier)}" class="rounded-full border border-emerald-200 bg-emerald-50 px-3 py-2 text-xs font-semibold text-emerald-700">Restore</button>
                       <button type="button" data-school-archive-action="permanent-delete" data-school-archive-type="${record.type}" data-school-archive-id="${escapeHtml(record.identifier)}" data-school-archive-label="${escapeHtml(record.label)}" class="rounded-full border border-rose-200 bg-rose-50 px-3 py-2 text-xs font-semibold text-rose-700">Delete permanently</button>

@@ -36,6 +36,34 @@ describe('School Authority class and student archive routes', () => {
     jest.clearAllMocks();
   });
 
+  it('returns an archive deletion dependency preview through the tenant route', async () => {
+    jest.spyOn(schoolService, 'getArchiveDeletionPreview').mockResolvedValue({
+      entityType: 'classes',
+      entityId: 'CLASS-1',
+      blocking: true,
+      dependencies: [{ type: 'attendanceRecords', label: 'Attendance records', count: 2 }],
+      message: 'Deletion is blocked.',
+    });
+    const req = {
+      params: { schoolId: SCHOOL_ID, entityType: 'classes', entityId: 'CLASS-1' },
+      user: AUTHORITY,
+    };
+    const res = createResponse();
+
+    await routeHandler('get', '/:schoolId/entities/:entityType/:entityId/archive-preview')(req, res);
+
+    expect(schoolService.getArchiveDeletionPreview).toHaveBeenCalledWith(
+      SCHOOL_ID,
+      'classes',
+      'CLASS-1',
+      AUTHORITY,
+    );
+    expect(res.json).toHaveBeenCalledWith(expect.objectContaining({
+      status: 'ok',
+      preview: expect.objectContaining({ blocking: true }),
+    }));
+  });
+
   it('restores a student and audits the restore only after service success', async () => {
     jest.spyOn(schoolService, 'restoreSchoolEntity').mockResolvedValue({
       studentId: 'STU-1',
