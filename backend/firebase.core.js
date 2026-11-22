@@ -295,7 +295,12 @@ async function runClassMutation(schoolId, classIds, operation) {
       sanitizeData: sanitizeFirestoreData,
     });
     const classUpdatesById = updates?.classUpdatesById || {};
+    const classDeleteIds = new Set(Array.isArray(updates?.classDeleteIds) ? updates.classDeleteIds : []);
     for (const reference of references) {
+      if (classDeleteIds.has(reference.id)) {
+        transaction.delete(reference);
+        continue;
+      }
       transaction.set(reference, sanitizeFirestoreData({
         ...(classUpdatesById[reference.id] || {}),
         updatedAt: new Date().toISOString(),

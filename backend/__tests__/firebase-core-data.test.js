@@ -121,6 +121,35 @@ describe('Firebase core document writes', () => {
     ]));
   });
 
+  test('deletes a class reference through the class mutation transaction', async () => {
+    const classReference = { id: 'school-a:class-1', collectionName: 'classes' };
+    const deletes = [];
+    const transaction = {
+      get: jest.fn(async (reference) => ({
+        exists: reference === classReference,
+        id: reference.id,
+        data: () => ({ schoolId: 'school-a', classId: 'class-1', status: 'archived' }),
+      })),
+      set: jest.fn(),
+      delete: jest.fn((reference) => deletes.push(reference)),
+    };
+    mockFirestore.collection.mockImplementation((name) => ({
+      doc: (id) => (name === 'classes' && id === classReference.id
+        ? classReference
+        : { collectionName: name, id: String(id) }),
+      where: jest.fn(() => ({ collectionName: name })),
+    }));
+    mockFirestore.runTransaction.mockImplementation((callback) => callback(transaction));
+
+    await expect(firebaseCore.runClassMutation('school-a', ['class-1'], async () => ({
+      result: { permanentlyDeleted: true },
+      classDeleteIds: [classReference.id],
+    }))).resolves.toEqual({ permanentlyDeleted: true });
+
+    expect(deletes).toEqual([classReference]);
+    expect(transaction.set).not.toHaveBeenCalled();
+  });
+
   test('serializes competing progression decisions for the same student', async () => {
     const records = new Map([
       ['students/school-a:STD-1', {

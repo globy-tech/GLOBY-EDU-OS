@@ -1,3 +1,5 @@
+const useIsolatedSchoolStore = require('./isolated-school-store');
+const cleanupIsolatedSchoolStore = useIsolatedSchoolStore();
 const schoolService = require('../school.service');
 const tenantMiddleware = require('../middleware/tenant.middleware');
 const firebaseData = require('../../../firebase.data');
@@ -82,6 +84,10 @@ describe('Super Admin school archive service', () => {
     if (hadPreviousSnapshot) global.__workspaceSnapshot = previousSnapshot;
     else delete global.__workspaceSnapshot;
     jest.restoreAllMocks();
+  });
+
+  afterAll(() => {
+    cleanupIsolatedSchoolStore();
   });
 
   it('archives without changing school status or removing tenant data', async () => {

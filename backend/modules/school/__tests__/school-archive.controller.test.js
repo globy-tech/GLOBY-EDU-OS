@@ -136,7 +136,7 @@ describe('Super Admin school archive routes', () => {
 
     expect(res.status).toHaveBeenCalledWith(403);
     expect(res.json).toHaveBeenCalledWith(expect.objectContaining({
-      message: 'Payments and receipts must be recorded through the fee-payment endpoint.',
+      message: 'Payments, receipts, invoices, and refund requests must use their dedicated finance endpoints.',
     }));
     expect(updateSchool).not.toHaveBeenCalled();
   });

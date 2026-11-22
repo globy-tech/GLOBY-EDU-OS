@@ -27,12 +27,19 @@ const student = {
   tenantId: SCHOOL_ID,
   roles: ['student'],
 };
+const teacher = {
+  userId: `${SCHOOL_ID}:T001`,
+  username: 'T001',
+  schoolId: SCHOOL_ID,
+  tenantId: SCHOOL_ID,
+  roles: ['teacher'],
+};
 
 function createSchool(dueDate) {
   return {
     schoolId: SCHOOL_ID,
     users: [],
-    teachers: [],
+    teachers: [{ teacherId: 'T001', username: 'T001', assignedClasses: ['class-1'] }],
     classes: [{ classId: 'class-1', name: 'Class 1' }],
     students: [{ studentId: 'STU001', username: 'STU001', fullName: 'Student One', classId: 'class-1', className: 'Class 1' }],
     assignments: [{
@@ -41,6 +48,7 @@ function createSchool(dueDate) {
       className: 'Class 1',
       dueDate,
       status: 'assigned',
+      teacherId: 'T001',
       submissions: [],
     }],
   };
@@ -53,6 +61,19 @@ beforeEach(() => {
 });
 
 describe('Fallback assignment submission deadline enforcement', () => {
+  test('resets stale late status after the deadline is extended', async () => {
+    mockFallbackState.schools[0].assignments[0].status = 'late';
+
+    const updated = await schoolService.updateAssignment(
+      SCHOOL_ID,
+      'assignment-1',
+      { dueDate: new Date(Date.now() + 120_000).toISOString() },
+      teacher,
+    );
+
+    expect(updated.status).toBe('assigned');
+  });
+
   test('accepts an on-time submission while ignoring forged timestamp and student identity', async () => {
     const beforeSubmit = Date.now();
 
