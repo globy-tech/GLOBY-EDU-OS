@@ -21,6 +21,22 @@ const apiRoutes = require('./routes/api');
 const app = express();
 
 if (process.env.RENDER_SERVICE_ID) app.set('trust proxy', 1);
+app.disable('x-powered-by');
+
+app.use((req, res, next) => {
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  res.setHeader('X-Frame-Options', 'DENY');
+  res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
+  res.setHeader('Permissions-Policy', 'camera=(self), microphone=(), geolocation=(), payment=(self)');
+  res.setHeader(
+    'Content-Security-Policy',
+    "default-src 'self'; script-src 'self' 'unsafe-inline' https://www.gstatic.com https://apis.google.com; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https:; font-src 'self' data:; connect-src 'self' https://www.googleapis.com https://identitytoolkit.googleapis.com https://securetoken.googleapis.com https://www.gstatic.com https://api.paystack.co https://*.r2.cloudflarestorage.com; frame-ancestors 'none'; base-uri 'self'; form-action 'self'"
+  );
+  if (process.env.NODE_ENV === 'production') {
+    res.setHeader('Strict-Transport-Security', 'max-age=31536000; includeSubDomains');
+  }
+  next();
+});
 
 const isAllowedOrigin = createCorsOriginValidator();
 
@@ -77,18 +93,24 @@ app.get('/config/firebase.js', (req, res) => {
 // Return a no-content response for favicon requests when no favicon asset is present.
 app.get('/favicon.ico', (req, res) => res.sendStatus(204));
 
-// Serve frontend static files from the built output when available, otherwise from the source frontend folder.
-// In production, the app must not cache HTML/JS/CSS between Render deploys or stale bundles will remain in the browser.
+// Development and isolated QA use source assets; production prefers a build when available.
+// In production, the app must not cache HTML/JS/CSS between deploys.
 const appRoot = path.join(__dirname, '..');
-const distFrontendPath = path.join(appRoot, 'dist', 'frontend');
-const sourceFrontendPath = path.join(appRoot, 'frontend');
-const sourceMarketingPath = path.join(sourceFrontendPath, 'marketing');
-const distMarketingPath = path.join(distFrontendPath, 'marketing');
-const frontendPath = fs.existsSync(distFrontendPath) ? distFrontendPath : sourceFrontendPath;
-const marketingPath = fs.existsSync(distMarketingPath) ? distMarketingPath : sourceMarketingPath;
+function resolveFrontendPaths(rootPath, isIsolatedQaMode, isProduction = process.env.NODE_ENV === 'production') {
+  const distFrontendPath = path.join(rootPath, 'dist', 'frontend');
+  const sourceFrontendPath = path.join(rootPath, 'frontend');
+  const sourceMarketingPath = path.join(sourceFrontendPath, 'marketing');
+  const distMarketingPath = path.join(distFrontendPath, 'marketing');
+  const useBuiltFrontend = isProduction && !isIsolatedQaMode && fs.existsSync(distFrontendPath);
+  return {
+    frontendPath: useBuiltFrontend ? distFrontendPath : sourceFrontendPath,
+    marketingPath: useBuiltFrontend && fs.existsSync(distMarketingPath) ? distMarketingPath : sourceMarketingPath,
+  };
+}
+const { frontendPath, marketingPath } = resolveFrontendPaths(appRoot, isolatedQaMode);
 const publicPath = path.join(appRoot, 'public');
 const rootAssetsPath = path.join(appRoot, 'src', 'assets', 'images');
-const marketingAssetsPath = path.join(sourceMarketingPath, 'assets', 'images');
+const marketingAssetsPath = path.join(appRoot, 'frontend', 'marketing', 'src', 'assets', 'images');
 const staticOptions = {
   setHeaders(res, filePath) {
     const fileExtension = path.extname(filePath).toLowerCase();
@@ -161,4 +183,4 @@ if (require.main === module) {
   startServer();
 }
 
-module.exports = { app, startServer };
+module.exports = { app, startServer, resolveFrontendPaths };

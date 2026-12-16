@@ -9,6 +9,7 @@ const bcrypt = require('bcrypt');
 const crypto = require('crypto');
 const config = require('../config/auth.config');
 const { getAppUrl, isProductionRuntime } = require('../config/app-url.config');
+const { isDevelopmentFallbackAuthAllowed } = require('../config/qa-config');
 const { signAccessToken, verifyAccessToken } = require('../modules/auth/utils/token');
 const { revokeAccessToken } = require('../modules/auth/utils/access-token-revocation');
 const authService = require('../modules/auth/auth.service');
@@ -116,8 +117,6 @@ function setRefreshCookie(res, refreshToken) {
 
 const DEV_TENANT_ID = 'globy-school';
 const DEV_TENANT_NAME = 'Globy School';
-const DEV_ADMIN_PASSWORD = process.env.DEV_SUPER_ADMIN_PASSWORD || (process.env.NODE_ENV === 'production' ? null : 'Benjamin@123');
-const DEVELOPMENT_MODE = process.env.NODE_ENV !== 'production';
 const DEV_SUPER_ADMINS = [
   { username: 'ataetaben@gmail.com', fullName: 'Benjamin' },
   { username: 'ataetabenjamin@gmail.com', fullName: 'Benjamin' },
@@ -223,12 +222,8 @@ function markResetTokenUsed(rawToken) {
 }
 
 async function ensureDevelopmentAccounts() {
-  if (!DEVELOPMENT_MODE || String(process.env.GLOBY_QA_MODE || '').trim().toLowerCase() === 'true') {
-    return;
-  }
-
-  if (!DEV_ADMIN_PASSWORD) {
-    console.warn('DEV_SUPER_ADMIN_PASSWORD is not configured. Development Super Admin accounts will not be seeded.');
+  if (!isDevelopmentFallbackAuthAllowed(process.env) ||
+      String(process.env.GLOBY_QA_MODE || '').trim().toLowerCase() === 'true') {
     return;
   }
 
@@ -333,7 +328,7 @@ if (useFallbackAuth) {
   // Create a new school account for marketing signup.
   router.post('/register', async (req, res) => {
     const payload = req.body || {};
-    const schoolName = payload.schoolName || '';
+    const schoolName = String(payload.schoolName || '').trim();
     const head = payload.head || {};
     const agreements = payload.agreements || {};
     const schools = loadSchoolData();
@@ -395,7 +390,7 @@ if (useFallbackAuth) {
     schools.push(newSchool);
     saveSchoolData(schools);
 
-    const loginResult = await executeLogin({ schoolId, username: headEmail, password: headPassword, platformAdminMode: false });
+    const loginResult = await executeLogin({ schoolId, username: headEmail, password: headPassword, platformAdminMode: false, ip: req.ip });
     const response = {
       status: 'ok',
       schoolId,
@@ -415,17 +410,21 @@ if (useFallbackAuth) {
     return res.json(response);
   });
 
-  async function executeLogin({ schoolId, username, password, platformAdminMode, schoolName, studentName, className, loginType }) {
+  async function executeLogin({ schoolId, username, password, platformAdminMode, schoolName, studentName, className, loginType, ip = '' }) {
+    if (!isDevelopmentFallbackAuthAllowed(process.env)) {
+      return { statusCode: 503, body: { status: 'error', message: 'Fallback authentication is unavailable in this environment.' } };
+    }
+
     const genericAuthMessage = 'Unable to sign in. Please check your details.';
     const suspendedAccountMessage = 'Your account has been suspended. Please contact your school administrator.';
-    const loginAttemptKey = getLoginAttemptKey({ schoolId, username, platformAdminMode });
+    const loginAttemptKey = getLoginAttemptKey({ schoolId, username, platformAdminMode, ip });
 
-    if (isLoginRateLimited(loginAttemptKey)) {
+    if (await isLoginRateLimited(loginAttemptKey)) {
       return { statusCode: 429, body: { status: 'error', message: 'Too many failed sign-in attempts. Please try again later.' } };
     }
 
     if (!username || !password) {
-      recordLoginFailure(loginAttemptKey);
+      await recordLoginFailure(loginAttemptKey);
       return { statusCode: 400, body: { status: 'error', message: genericAuthMessage } };
     }
 
@@ -438,7 +437,7 @@ if (useFallbackAuth) {
     if (platformAdminMode) {
       const found = findPlatformAdminByEmail(username, schools);
       if (!found) {
-        recordLoginFailure(loginAttemptKey);
+        await recordLoginFailure(loginAttemptKey);
         return { statusCode: 401, body: { status: 'error', message: genericAuthMessage } };
       }
       user = found.user;
@@ -457,12 +456,12 @@ if (useFallbackAuth) {
       });
 
       if (!schoolId && !schoolName) {
-        recordLoginFailure(loginAttemptKey);
+        await recordLoginFailure(loginAttemptKey);
         return { statusCode: 400, body: { status: 'error', message: genericAuthMessage } };
       }
 
       if (!school) {
-        recordLoginFailure(loginAttemptKey);
+        await recordLoginFailure(loginAttemptKey);
         return { statusCode: 401, body: { status: 'error', message: genericAuthMessage } };
       }
       const resolvedSchool = schoolService.resolveSchoolLifecycleStatus(school);
@@ -536,7 +535,7 @@ if (useFallbackAuth) {
 
     const passwordMatches = user && (await verifyPassword(user, password));
     if (!user || !passwordMatches) {
-      recordLoginFailure(loginAttemptKey);
+      await recordLoginFailure(loginAttemptKey);
       return { statusCode: 401, body: { status: 'error', message: genericAuthMessage } };
     }
 
@@ -549,11 +548,11 @@ if (useFallbackAuth) {
     }
 
     if (platformAdminMode && user.platformAdmin !== true) {
-      recordLoginFailure(loginAttemptKey);
+      await recordLoginFailure(loginAttemptKey);
       return { statusCode: 403, body: { status: 'error', message: genericAuthMessage } };
     }
 
-    clearLoginFailures(loginAttemptKey);
+    await clearLoginFailures(loginAttemptKey);
 
     const token = signAccessToken({
       userId: `${school?.schoolId || DEV_TENANT_ID}:${user.username || username}`,
@@ -616,13 +615,13 @@ if (useFallbackAuth) {
     const { schoolId, username, password, schoolName, studentName, className, loginType } = req.body || {};
     const firebaseMode = firebaseData.isFirebaseDataConfigured();
     const realDatabaseMode = firebaseMode || (prismaClient && !prismaClient.__stub);
-    const loginAttemptKey = getLoginAttemptKey({ schoolId, username, platformAdminMode: false });
-    if (isLoginRateLimited(loginAttemptKey)) {
+    const loginAttemptKey = getLoginAttemptKey({ schoolId, username, platformAdminMode: false, ip: req.ip });
+    if (await isLoginRateLimited(loginAttemptKey)) {
       return res.status(429).json({ status: 'error', message: 'Too many failed sign-in attempts. Please try again later.' });
     }
 
     if (String(loginType || '').trim().toLowerCase() === 'teacher' && (firebaseMode || (realDatabaseMode && !isIsolatedQaMode()))) {
-      recordLoginFailure(loginAttemptKey);
+      await recordLoginFailure(loginAttemptKey);
       await recordAuditEvent({
         req,
         tenantId: schoolId || null,
@@ -637,10 +636,10 @@ if (useFallbackAuth) {
       try {
         const session = await authService.login(schoolId, username, password, { loginType });
         setRefreshCookie(res, session.refreshToken);
-        const tenant = firebaseMode
+        const tenant = session.tenant || (firebaseMode
           ? await firebaseCore.getTenant(schoolId)
-          : await schoolService.getSchoolBySchoolId(schoolId);
-        clearLoginFailures(loginAttemptKey);
+          : await schoolService.getSchoolBySchoolId(schoolId));
+        await clearLoginFailures(loginAttemptKey);
         await recordAuditEvent({
           req,
           actorId: session.user.id,
@@ -664,7 +663,7 @@ if (useFallbackAuth) {
           passwordNeedsReset: session.user.passwordNeedsReset === true,
         });
       } catch (error) {
-        recordLoginFailure(loginAttemptKey);
+        await recordLoginFailure(loginAttemptKey);
         await recordAuditEvent({
           req,
           tenantId: schoolId || null,
@@ -673,8 +672,23 @@ if (useFallbackAuth) {
           success: false,
           metadata: { loginType: loginType || 'school', dataStore: firebaseMode ? 'firebase' : 'prisma' },
         });
+        const safeAccountMessages = new Set([
+          'Invalid credentials',
+          'Tenant not found',
+          'School account is not active',
+          'Password update is still being synchronized.',
+          'Email must be verified before signing in.',
+        ]);
+        const safeMessage = safeAccountMessages.has(error.message)
+          ? error.message
+          : 'Unable to sign in. Please check your details.';
         const statusCode = error.message === 'Tenant not found' ? 404 : 401;
-        return res.status(statusCode).json({ status: 'error', message: error.message || 'Unable to sign in. Please check your details.' });
+        if (!safeAccountMessages.has(error.message)) {
+          console.warn('[auth.routes] Prisma login failed for an unexpected reason.', {
+            errorName: String(error?.name || 'Error').replace(/[^A-Za-z0-9_.-]/g, '').slice(0, 60),
+          });
+        }
+        return res.status(statusCode).json({ status: 'error', message: safeMessage });
       }
     }
 
@@ -687,6 +701,7 @@ if (useFallbackAuth) {
       studentName,
       className,
       loginType,
+      ip: req.ip,
     });
     await auditFallbackLogin(req, result, false);
     return res.status(result.statusCode).json(result.body);
@@ -696,14 +711,14 @@ if (useFallbackAuth) {
     req.platformLoginRequestId = crypto.randomUUID();
     const { username, password } = req.body || {};
     if (firebaseData.isFirebaseDataConfigured()) {
-      const loginAttemptKey = getLoginAttemptKey({ username, platformAdminMode: true });
-      if (isLoginRateLimited(loginAttemptKey)) {
+      const loginAttemptKey = getLoginAttemptKey({ username, platformAdminMode: true, ip: req.ip });
+      if (await isLoginRateLimited(loginAttemptKey)) {
         return res.status(429).json({ status: 'error', message: 'Too many failed sign-in attempts. Please try again later.' });
       }
       try {
         const session = await authService.loginPlatformAdmin(username, password);
         setRefreshCookie(res, session.refreshToken);
-        clearLoginFailures(loginAttemptKey);
+        await clearLoginFailures(loginAttemptKey);
         await recordAuditEvent({
           req,
           actorId: session.user.id,
@@ -724,7 +739,7 @@ if (useFallbackAuth) {
         });
       } catch (error) {
         logPlatformLoginFailure(req, error);
-        recordLoginFailure(loginAttemptKey);
+        await recordLoginFailure(loginAttemptKey);
         await recordAuditEvent({
           req,
           action: 'auth.login_failed',
@@ -735,7 +750,7 @@ if (useFallbackAuth) {
         return res.status(401).json({ status: 'error', message: 'Unable to sign in. Please check your details.' });
       }
     }
-    const result = await executeLogin({ username, password, platformAdminMode: true });
+    const result = await executeLogin({ username, password, platformAdminMode: true, ip: req.ip });
     await auditFallbackLogin(req, result, true);
     return res.status(result.statusCode).json(result.body);
   });
@@ -744,14 +759,14 @@ if (useFallbackAuth) {
     const { loginType = 'school', schoolId, username, password } = req.body || {};
     if (loginType === 'platform_admin') {
       if (firebaseData.isFirebaseDataConfigured()) {
-        const loginAttemptKey = getLoginAttemptKey({ username, platformAdminMode: true });
-        if (isLoginRateLimited(loginAttemptKey)) {
+        const loginAttemptKey = getLoginAttemptKey({ username, platformAdminMode: true, ip: req.ip });
+        if (await isLoginRateLimited(loginAttemptKey)) {
           return res.status(429).json({ status: 'error', message: 'Too many failed sign-in attempts. Please try again later.' });
         }
         try {
           const session = await authService.loginPlatformAdmin(username, password);
           setRefreshCookie(res, session.refreshToken);
-          clearLoginFailures(loginAttemptKey);
+          await clearLoginFailures(loginAttemptKey);
           await recordAuditEvent({
             req,
             actorId: session.user.id,
@@ -763,15 +778,15 @@ if (useFallbackAuth) {
           });
           return res.json({ status: 'ok', accessToken: session.accessToken, role: 'super_admin', fullName: session.user.fullName || username, platformAdmin: true });
         } catch (error) {
-          recordLoginFailure(loginAttemptKey);
+          await recordLoginFailure(loginAttemptKey);
           await recordAuditEvent({ req, action: 'auth.login_failed', resourceType: 'user', success: false, metadata: { loginType: 'platform', dataStore: 'firebase' } });
           return res.status(401).json({ status: 'error', message: 'Unable to sign in. Please check your details.' });
         }
       }
-      const result = await executeLogin({ username, password, platformAdminMode: true });
+      const result = await executeLogin({ username, password, platformAdminMode: true, ip: req.ip });
       return res.status(result.statusCode).json(result.body);
     }
-    const result = await executeLogin({ schoolId, username, password, platformAdminMode: false });
+    const result = await executeLogin({ schoolId, username, password, platformAdminMode: false, ip: req.ip });
     await auditFallbackLogin(req, result, false);
     return res.status(result.statusCode).json(result.body);
   });
@@ -779,7 +794,16 @@ if (useFallbackAuth) {
   router.post('/forgot-password', async (req, res) => {
     try {
       const { email, loginType = 'school' } = req.body || {};
+      const recoveryAttemptKey = getLoginAttemptKey({
+        username: `forgot:${String(email || '').trim().toLowerCase()}`,
+        platformAdminMode: false,
+        ip: req.ip,
+      });
+      if (await isLoginRateLimited(recoveryAttemptKey)) {
+        return res.status(429).json({ status: 'error', message: 'Too many recovery requests. Please try again later.' });
+      }
       if (!email) {
+        await recordLoginFailure(recoveryAttemptKey);
         return res.status(400).json({ status: 'error', message: 'Email is required.' });
       }
 
@@ -816,6 +840,7 @@ if (useFallbackAuth) {
         const appUrl = getAppUrl();
         await sendEmail(email, 'Reset your GlobyEdu password', resetTemplate(token, appUrl));
       }
+      await clearLoginFailures(recoveryAttemptKey);
 
       return res.json({ status: 'ok' });
     } catch (error) {
@@ -826,21 +851,33 @@ if (useFallbackAuth) {
   router.post('/reset-password', async (req, res) => {
     try {
       const { token, password } = req.body || {};
+      const resetAttemptKey = getLoginAttemptKey({
+        username: 'reset-password',
+        platformAdminMode: false,
+        ip: req.ip,
+      });
+      if (await isLoginRateLimited(resetAttemptKey)) {
+        return res.status(429).json({ status: 'error', message: 'Too many password-reset attempts. Please try again later.' });
+      }
       if (!token || !password) {
+        await recordLoginFailure(resetAttemptKey);
         return res.status(400).json({ status: 'error', message: 'Token and new password are required.' });
       }
       if (!isStrongPassword(password)) {
+        await recordLoginFailure(resetAttemptKey);
         return res.status(400).json({ status: 'error', message: 'New password must be at least 8 characters and include uppercase, lowercase, number, and symbol.' });
       }
 
       if (firebaseData.isFirebaseDataConfigured()) {
         await authService.resetPassword(token, password);
         await recordAuditEvent({ req, action: 'auth.password_reset', resourceType: 'user', metadata: { initiatedBy: 'recovery_token' } });
+        await clearLoginFailures(resetAttemptKey);
         return res.json({ status: 'ok' });
       }
 
       const record = validateResetToken(token);
       if (!record) {
+        await recordLoginFailure(resetAttemptKey);
         return res.status(400).json({ status: 'error', message: 'Invalid or expired reset token.' });
       }
 
@@ -865,6 +902,7 @@ if (useFallbackAuth) {
       markResetTokenUsed(token);
       saveSchoolData(schools);
       await recordAuditEvent({ req, tenantId: schools.find((school) => (school.users || []).some((entry) => String(entry.username || '').toLowerCase() === record.email.toLowerCase()))?.schoolId || null, action: 'auth.password_reset', resourceType: 'user', metadata: { initiatedBy: 'recovery_token' } });
+      await clearLoginFailures(resetAttemptKey);
       return res.json({ status: 'ok' });
     } catch (error) {
       const invalidToken = error.message === 'Invalid or expired token';

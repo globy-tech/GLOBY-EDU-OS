@@ -242,6 +242,44 @@ describe('Super Admin school archive service', () => {
     expect(studentView.examRecords).toEqual([school.examRecords[0]]);
   });
 
+  it('does not expose admission applications in student or assigned-teacher school views', () => {
+    const school = {
+      ...createSchool(),
+      admissions: [{
+        applicationId: 'APP-PRIVATE',
+        studentData: {
+          fullName: 'Private Applicant',
+          email: 'guardian@example.test',
+          phone: '+233000000000',
+          dateOfBirth: '2010-01-01',
+          address: 'Private address',
+          guardian: 'Private Guardian',
+          parentPhone: '+233111111111',
+          parentEmail: 'private-parent@example.test',
+        },
+      }],
+      users: [
+        { userId: `${SCHOOL_ID}:STU-A`, studentId: 'STU-A', role: 'student', classId: 'class-a' },
+        { userId: `${SCHOOL_ID}:T-A`, teacherId: 'T-A', role: 'teacher', assignedClasses: ['class-a'] },
+      ],
+      students: [{ studentId: 'STU-A', fullName: 'QA Student', classId: 'class-a', className: 'Class 1' }],
+      teachers: [{ teacherId: 'T-A', username: 'T-A', assignedClasses: ['class-a'] }],
+      classes: [{ classId: 'class-a', name: 'Class 1', teacherId: 'T-A' }],
+    };
+
+    const studentView = schoolService.getStudentSchoolView(school, {
+      userId: `${SCHOOL_ID}:STU-A`,
+      roles: ['student'],
+    });
+    const teacherView = schoolService.getTeacherSchoolView(school, {
+      userId: `${SCHOOL_ID}:T-A`,
+      roles: ['teacher'],
+    });
+
+    expect(studentView.admissions).toEqual([]);
+    expect(teacherView.admissions).toEqual([]);
+  });
+
   it('removes signed file URLs from school and profile responses while preserving paths and public URLs', () => {
     const signedR2Url = 'https://files.example.test/private.png?X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Signature=not-a-real-signature';
     const signedFirebaseUrl = 'https://firebasestorage.googleapis.com/v0/b/example/o/photo.png?alt=media&token=not-a-real-token';

@@ -8,6 +8,17 @@ import { AttendanceTrendChart, FeeCollectionChart, StudentGrowthChart, MonthlyRe
 import { formatCurrencyValue, getSchoolCurrency } from '../utils/currency-utils.js';
 import { getAttendanceClassOptions, getAttendancePeriodOptions, getAttendanceStatusLabel, getAttendanceStudentOptions, summarizeAttendanceRecords } from '../utils/attendance-summary.mjs';
 
+const schoolDashboardSectionCache = new Map();
+const SCHOOL_DASHBOARD_SECTION_CACHE_LIMIT = 32;
+
+export function clearSchoolDashboardSectionCache() {
+  schoolDashboardSectionCache.clear();
+}
+
+document.addEventListener('globyedu-clear-protected-dashboard-cache', () => {
+  clearSchoolDashboardSectionCache();
+});
+
 function escapeHtml(value) {
   return String(value ?? '')
     .replace(/&/g, '&amp;')
@@ -176,6 +187,18 @@ function buildExamDashboardMetrics(exams = [], results = [], gradingSystem = [])
 }
 
 export function SchoolDashboardPage(summary = {}, section = 'overview', sectionData = {}) {
+  const cacheEligible = !['profile', 'settings', 'notifications', 'messages', 'support', 'activity'].includes(String(section || 'overview'));
+  const cacheScopeKey = JSON.stringify([
+    localStorage.getItem('globyedu_accessToken') || '',
+    localStorage.getItem('globyedu_userRole') || '',
+    localStorage.getItem('globyedu_schoolId') || '',
+    String(section || 'overview'),
+    summary,
+    sectionData,
+  ]);
+  if (cacheEligible && schoolDashboardSectionCache.has(cacheScopeKey)) {
+    return schoolDashboardSectionCache.get(cacheScopeKey);
+  }
   const totalStudents = summary.studentCount !== undefined ? summary.studentCount : summary.totalStudents ?? '—';
   const totalTeachers = summary.teacherCount !== undefined ? summary.teacherCount : summary.totalTeachers ?? '—';
   const totalStaff = summary.staffCount !== undefined ? summary.staffCount : summary.staffCount ?? '—';
@@ -229,15 +252,17 @@ export function SchoolDashboardPage(summary = {}, section = 'overview', sectionD
   const teacherActivityLoadError = sectionData.teacherActivityLoadError || '';
   const school = sectionData.school || summary || {};
   const attendanceDate = sectionData.attendanceViewDate || new Date().toISOString().slice(0, 10);
-  const attendanceClasses = getAttendanceClassOptions(classes);
+  const needsAttendanceCalculations = ['attendance', 'overview'].includes(section);
+  const needsExamCalculations = ['exams', 'reports', 'academic', 'overview'].includes(section);
+  const attendanceClasses = needsAttendanceCalculations ? getAttendanceClassOptions(classes) : [];
   const attendanceViewClass = sectionData.attendanceViewClass || 'all';
-  const attendanceStudents = getAttendanceStudentOptions(attendanceRecords);
+  const attendanceStudents = needsAttendanceCalculations ? getAttendanceStudentOptions(attendanceRecords) : [];
   const attendanceViewStudent = sectionData.attendanceViewStudent || 'all';
-  const attendanceTerms = getAttendancePeriodOptions(attendanceRecords, 'term');
-  const attendanceAcademicYears = getAttendancePeriodOptions(attendanceRecords, 'academicYear');
+  const attendanceTerms = needsAttendanceCalculations ? getAttendancePeriodOptions(attendanceRecords, 'term') : [];
+  const attendanceAcademicYears = needsAttendanceCalculations ? getAttendancePeriodOptions(attendanceRecords, 'academicYear') : [];
   const attendanceViewTerm = sectionData.attendanceViewTerm || 'all';
   const attendanceViewAcademicYear = sectionData.attendanceViewAcademicYear || 'all';
-  const attendanceSummary = summarizeAttendanceRecords(
+  const attendanceSummary = needsAttendanceCalculations ? summarizeAttendanceRecords(
     attendanceRecords,
     attendanceDate,
     classes,
@@ -246,15 +271,15 @@ export function SchoolDashboardPage(summary = {}, section = 'overview', sectionD
     attendanceViewTerm,
     attendanceViewAcademicYear,
     calendarEvents,
-  );
-  const normalizedExamRecords = normalizeExamItems(examRecords.length ? examRecords : examSchedules);
-  const normalizedExamResults = normalizeExamResults(examResults.length ? examResults : gradeEntries);
-  const reportSheetResults = normalizedExamResults.filter((entry) => Array.isArray(entry.reportColumns) && Array.isArray(entry.reportCells));
-  const legacyExamResults = normalizedExamResults.filter((entry) => !Array.isArray(entry.reportColumns) || !Array.isArray(entry.reportCells));
-  const examDashboardMetrics = buildExamDashboardMetrics(examRecords.length ? examRecords : examSchedules, examResults.length ? examResults : gradeEntries, gradingSystem);
+  ) : null;
+  const normalizedExamRecords = needsExamCalculations ? normalizeExamItems(examRecords.length ? examRecords : examSchedules) : [];
+  const normalizedExamResults = needsExamCalculations ? normalizeExamResults(examResults.length ? examResults : gradeEntries) : [];
+  const reportSheetResults = needsExamCalculations ? normalizedExamResults.filter((entry) => Array.isArray(entry.reportColumns) && Array.isArray(entry.reportCells)) : [];
+  const legacyExamResults = needsExamCalculations ? normalizedExamResults.filter((entry) => !Array.isArray(entry.reportColumns) || !Array.isArray(entry.reportCells)) : [];
+  const examDashboardMetrics = needsExamCalculations ? buildExamDashboardMetrics(examRecords.length ? examRecords : examSchedules, examResults.length ? examResults : gradeEntries, gradingSystem) : null;
 
   const sectionContent = {
-    teacherActivity: `
+    teacherActivity: () => `
       <div class="space-y-6">
         <div class="rounded-4xl border border-slate-200 bg-white p-6 shadow-sm">
           <p class="text-sm uppercase tracking-[0.3em] text-slate-500">Teacher Activity</p>
@@ -303,7 +328,7 @@ export function SchoolDashboardPage(summary = {}, section = 'overview', sectionD
         </div>
       </div>
     `,
-    notifications: `
+    notifications: () => `
       <div class="space-y-6">
         <div class="rounded-4xl border border-slate-200 bg-white p-6 shadow-sm">
           <p class="text-sm uppercase tracking-[0.3em] text-slate-500">Notifications</p>
@@ -321,7 +346,7 @@ export function SchoolDashboardPage(summary = {}, section = 'overview', sectionD
         </div>
       </div>
     `,
-    messages: `
+    messages: () => `
       <div class="space-y-6">
         <div class="rounded-4xl border border-slate-200 bg-white p-6 shadow-sm">
           <p class="text-sm uppercase tracking-[0.3em] text-slate-500">Messaging</p>
@@ -339,7 +364,7 @@ export function SchoolDashboardPage(summary = {}, section = 'overview', sectionD
         </div>
       </div>
     `,
-    schoolProfile: `
+    schoolProfile: () => `
       <div class="space-y-6">
         <div class="rounded-4xl border border-slate-200 bg-white p-6 shadow-sm">
           <p class="text-sm uppercase tracking-[0.3em] text-slate-500">Profile</p>
@@ -390,7 +415,7 @@ export function SchoolDashboardPage(summary = {}, section = 'overview', sectionD
         </div>
       </div>
     `,
-    schoolSettings: `
+    schoolSettings: () => `
       <div class="space-y-6">
         <div class="rounded-4xl border border-slate-200 bg-white p-6 shadow-sm">
           <p class="text-sm uppercase tracking-[0.3em] text-slate-500">Settings</p>
@@ -411,7 +436,7 @@ export function SchoolDashboardPage(summary = {}, section = 'overview', sectionD
         </div>
       </div>
     `,
-    support: `
+    support: () => `
       <div class="space-y-6">
         <div class="rounded-4xl border border-slate-200 bg-white p-6 shadow-sm">
           <p class="text-sm uppercase tracking-[0.3em] text-slate-500">Support</p>
@@ -427,7 +452,7 @@ export function SchoolDashboardPage(summary = {}, section = 'overview', sectionD
         </div>
       </div>
     `,
-    overview: `
+    overview: () => `
       <div class="space-y-8">
         <div class="rounded-4xl border border-slate-200 bg-white p-6 shadow-2xl shadow-slate-200/50 sm:p-8 lg:p-10">
           <div class="flex flex-col gap-6 lg:flex-row lg:items-center lg:justify-between">
@@ -514,7 +539,7 @@ export function SchoolDashboardPage(summary = {}, section = 'overview', sectionD
         </div>
       </div>
     `,
-    profile: `
+    profile: () => `
       <div class="space-y-6">
         <div class="rounded-4xl border border-slate-200 bg-white p-6 shadow-sm">
           <p class="text-sm uppercase tracking-[0.3em] text-slate-500">School Profile</p>
@@ -561,7 +586,7 @@ export function SchoolDashboardPage(summary = {}, section = 'overview', sectionD
         </div>
       </div>
     `,
-    academic: `
+    academic: () => `
       <div class="space-y-6">
         <div class="rounded-4xl border border-slate-200 bg-white p-6 shadow-sm">
           <p class="text-sm uppercase tracking-[0.3em] text-slate-500">Academic Management</p>
@@ -599,7 +624,7 @@ export function SchoolDashboardPage(summary = {}, section = 'overview', sectionD
         </div>
       </div>
     `,
-    students: `
+    students: () => `
       <div class="space-y-6">
         <div class="rounded-4xl border border-slate-200 bg-white p-6 shadow-sm">
           <div class="flex flex-col gap-4 lg:flex-row lg:items-center lg:justify-between">
@@ -690,7 +715,7 @@ export function SchoolDashboardPage(summary = {}, section = 'overview', sectionD
         </div>
       </div>
     `,
-    archive: `
+    archive: () => `
       <div class="space-y-6">
         <div class="rounded-4xl border border-slate-200 bg-white p-6 shadow-sm">
           <p class="text-sm uppercase tracking-[0.3em] text-slate-500">School Archive</p>
@@ -771,7 +796,7 @@ export function SchoolDashboardPage(summary = {}, section = 'overview', sectionD
         </div>
       </div>
     `,
-    admissions: `
+    admissions: () => `
       <div class="space-y-6">
         ${sectionData.schoolDataLoadError ? `<div class="rounded-2xl border border-rose-200 bg-rose-50 p-4 text-sm text-rose-800" role="alert">${escapeHtml(sectionData.schoolDataLoadError)}</div>` : ''}
         <div class="rounded-4xl border border-slate-200 bg-white p-6 shadow-sm">
@@ -821,7 +846,7 @@ export function SchoolDashboardPage(summary = {}, section = 'overview', sectionD
         </div>
       </div>
     `,
-    teachers: `
+    teachers: () => `
       <div class="space-y-6">
         <div class="rounded-4xl border border-slate-200 bg-white p-6 shadow-sm">
           <div class="flex flex-col gap-4 lg:flex-row lg:items-center lg:justify-between">
@@ -910,7 +935,7 @@ export function SchoolDashboardPage(summary = {}, section = 'overview', sectionD
         </div>
       </div>
     `,
-    classes: `
+    classes: () => `
       <div class="space-y-6">
         <div class="rounded-4xl border border-slate-200 bg-white p-6 shadow-sm">
           <div class="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
@@ -978,7 +1003,7 @@ export function SchoolDashboardPage(summary = {}, section = 'overview', sectionD
         </div>
       </div>
     `,
-    attendance: `
+    attendance: () => `
       <div class="space-y-6">
         <div class="rounded-4xl border border-slate-200 bg-white p-6 shadow-sm">
           <p class="text-sm uppercase tracking-[0.3em] text-slate-500">Attendance</p>
@@ -1056,7 +1081,7 @@ export function SchoolDashboardPage(summary = {}, section = 'overview', sectionD
         </div>
       </div>
     `,
-    calendar: `
+    calendar: () => `
       <div class="space-y-6">
         <div class="rounded-4xl border border-slate-200 bg-white p-6 shadow-sm">
           <p class="text-sm uppercase tracking-[0.3em] text-slate-500">School Calendar</p>
@@ -1086,7 +1111,7 @@ export function SchoolDashboardPage(summary = {}, section = 'overview', sectionD
         </div>
       </div>
     `,
-    finance: `
+    finance: () => `
       <div class="space-y-6">
         <div class="rounded-4xl border border-slate-200 bg-white p-6 shadow-sm">
           <p class="text-sm uppercase tracking-[0.3em] text-slate-500">Finance & Billing</p>
@@ -1256,7 +1281,7 @@ export function SchoolDashboardPage(summary = {}, section = 'overview', sectionD
         </div>
       </div>
     `,
-    exams: `
+    exams: () => `
       <div class="space-y-6">
         <div class="rounded-4xl border border-slate-200 bg-white p-6 shadow-sm">
           <p class="text-sm uppercase tracking-[0.3em] text-slate-500">Examinations & Grading</p>
@@ -1407,7 +1432,7 @@ export function SchoolDashboardPage(summary = {}, section = 'overview', sectionD
         </div>
       </div>
     `,
-    communications: `
+    communications: () => `
       <div class="space-y-6">
         <div class="rounded-4xl border border-slate-200 bg-white p-6 shadow-sm">
           <p class="text-sm uppercase tracking-[0.3em] text-slate-500">Communication</p>
@@ -1443,7 +1468,7 @@ export function SchoolDashboardPage(summary = {}, section = 'overview', sectionD
         </div>
       </div>
     `,
-    reports: `
+    reports: () => `
       <div class="space-y-6">
         <div class="rounded-4xl border border-slate-200 bg-white p-6 shadow-sm">
           <p class="text-sm uppercase tracking-[0.3em] text-slate-500">Reports</p>
@@ -1482,7 +1507,7 @@ export function SchoolDashboardPage(summary = {}, section = 'overview', sectionD
         </div>
       </div>
     `,
-    settings: `
+    settings: () => `
       <div class="space-y-6">
         <div class="rounded-4xl border border-slate-200 bg-white p-6 shadow-sm">
           <p class="text-sm uppercase tracking-[0.3em] text-slate-500">Settings</p>
@@ -1519,7 +1544,7 @@ export function SchoolDashboardPage(summary = {}, section = 'overview', sectionD
         </div>
       </div>
     `,
-    ai: `
+    ai: () => `
       <div class="space-y-6">
         <div class="rounded-4xl border border-slate-200 bg-white p-6 shadow-sm">
           <p class="text-sm uppercase tracking-[0.3em] text-slate-500">School Assistant</p>
@@ -1538,7 +1563,7 @@ export function SchoolDashboardPage(summary = {}, section = 'overview', sectionD
         </div>
       </div>
     `,
-    activity: `
+    activity: () => `
       <div class="space-y-6">
         <div class="rounded-4xl border border-slate-200 bg-white p-6 shadow-sm">
           <p class="text-sm uppercase tracking-[0.3em] text-slate-500">Activity Log</p>
@@ -1557,15 +1582,19 @@ export function SchoolDashboardPage(summary = {}, section = 'overview', sectionD
       </div>
     `,
   };
-  const sectionContentByRoute = {
-    ...sectionContent,
-    activity: `${sectionContent.activity}${sectionContent.teacherActivity}`,
-    profile: `${sectionContent.schoolProfile}${sectionContent.profile}`,
-    settings: `${sectionContent.schoolSettings}${sectionContent.settings}`,
-  };
-  const renderedSection = sectionContentByRoute[section] || sectionContent.overview;
+  let renderedSection;
+  if (section === 'activity') {
+    renderedSection = `${sectionContent.activity()}${sectionContent.teacherActivity()}`;
+  } else if (section === 'profile') {
+    renderedSection = `${sectionContent.schoolProfile()}${sectionContent.profile()}`;
+  } else if (section === 'settings') {
+    renderedSection = `${sectionContent.schoolSettings()}${sectionContent.settings()}`;
+  } else {
+    const sectionBuilder = sectionContent[section] || sectionContent.overview;
+    renderedSection = sectionBuilder();
+  }
 
-  return `
+  const renderedDashboard = `
     <div class="min-h-screen bg-slate-50 text-slate-900">
       <main class="mx-auto max-w-7xl px-0 py-4 sm:px-2 sm:py-6 lg:px-8 lg:py-8">
         <div class="rounded-4xl border border-slate-200 bg-white p-4 shadow-2xl shadow-slate-200/50 sm:p-6 lg:p-10">
@@ -1575,6 +1604,15 @@ export function SchoolDashboardPage(summary = {}, section = 'overview', sectionD
       </main>
     </div>
   `;
+
+  if (cacheEligible) {
+    if (schoolDashboardSectionCache.size >= SCHOOL_DASHBOARD_SECTION_CACHE_LIMIT) {
+      const oldestKey = schoolDashboardSectionCache.keys().next().value;
+      if (oldestKey) schoolDashboardSectionCache.delete(oldestKey);
+    }
+    schoolDashboardSectionCache.set(cacheScopeKey, renderedDashboard);
+  }
+  return renderedDashboard;
 }
 
 function renderQuickAction(label, action) {
@@ -1723,7 +1761,7 @@ export function TeacherDashboard(section = 'overview', teacherData = {}) {
       <div class="space-y-6"><div class="rounded-4xl border border-slate-200 bg-white p-6 shadow-sm"><p class="text-sm uppercase tracking-[0.3em] text-slate-500">Messages</p><h2 class="mt-2 text-2xl font-semibold text-slate-900">Authorized teacher communication</h2><div class="mt-4 flex flex-wrap gap-3"><button type="button" data-workspace-message-folder="inbox" class="rounded-full bg-sky-600 px-4 py-2 text-sm font-semibold text-white">Inbox</button><button type="button" data-workspace-message-folder="sent" class="rounded-full border border-slate-200 bg-white px-4 py-2 text-sm font-semibold text-slate-700">Sent</button><button type="button" data-workspace-message-compose class="rounded-full border border-slate-200 bg-white px-4 py-2 text-sm font-semibold text-slate-700">Compose</button></div><input id="workspace-message-search" class="mt-4 w-full rounded-2xl border border-slate-200 bg-white px-4 py-3 text-sm" placeholder="Search messages" /><div id="workspace-messages-list" class="mt-5 space-y-3"></div></div></div>
     `,
     announcements: `<div class="rounded-4xl border border-slate-200 bg-white p-6 shadow-sm"><p class="text-sm uppercase tracking-[0.3em] text-slate-500">Announcements</p><h2 class="mt-2 text-2xl font-semibold text-slate-900">Updates for teachers and everyone</h2><div class="mt-5 space-y-3">${announcements.length ? announcements.map((entry) => `<article class="rounded-2xl border border-slate-200 bg-slate-50 p-4"><p class="font-semibold text-slate-900">${escapeHtml(entry.title || 'Announcement')}</p><p class="mt-1 text-sm text-slate-600">${escapeHtml(entry.detail || entry.message || '')}</p></article>`).join('') : '<p class="text-sm text-slate-600">No announcements for teachers.</p>'}</div></div>`,
-    profile: `<div class="rounded-4xl border border-slate-200 bg-white p-6 shadow-sm"><p class="text-sm uppercase tracking-[0.3em] text-slate-500">Profile</p><h2 class="mt-2 text-2xl font-semibold text-slate-900">${escapeHtml(profile.fullName || teacherName)}</h2><div class="mt-5 grid gap-4 sm:grid-cols-2"><label class="text-sm font-semibold text-slate-700">Full name<input id="teacher-profile-name" value="${escapeHtml(profile.fullName || teacherName)}" class="mt-2 w-full rounded-2xl border border-slate-200 px-4 py-3 font-normal" /></label><label class="text-sm font-semibold text-slate-700">Teacher ID<input value="${escapeHtml(profile.teacherId || profile.username || '')}" disabled class="mt-2 w-full rounded-2xl border border-slate-200 bg-slate-50 px-4 py-3 font-normal" /></label><label class="text-sm font-semibold text-slate-700">Email<input id="teacher-profile-email" value="${escapeHtml(profile.email || '')}" class="mt-2 w-full rounded-2xl border border-slate-200 px-4 py-3 font-normal" /></label><label class="text-sm font-semibold text-slate-700">Phone<input id="teacher-profile-phone" value="${escapeHtml(profile.phone || '')}" class="mt-2 w-full rounded-2xl border border-slate-200 px-4 py-3 font-normal" /></label><label class="text-sm font-semibold text-slate-700">Department<input id="teacher-profile-department" value="${escapeHtml(profile.department || '')}" class="mt-2 w-full rounded-2xl border border-slate-200 px-4 py-3 font-normal" /></label><label class="text-sm font-semibold text-slate-700">Position<input id="teacher-profile-position" value="${escapeHtml(profile.position || '')}" class="mt-2 w-full rounded-2xl border border-slate-200 px-4 py-3 font-normal" /></label><label class="text-sm font-semibold text-slate-700">Qualification<input id="teacher-profile-qualification" value="${escapeHtml(profile.qualification || '')}" class="mt-2 w-full rounded-2xl border border-slate-200 px-4 py-3 font-normal" /></label><div class="sm:col-span-2"><label class="text-sm font-semibold text-slate-700">Profile photo<input id="teacher-profile-photo" type="file" accept="image/jpeg,image/png,image/gif,image/webp" class="mt-2 w-full rounded-2xl border border-slate-200 px-4 py-3 font-normal" /><span id="teacher-profile-photo-preview" class="mt-2 block">${profile.profilePhoto ? `<img src="${escapeHtml(profile.profilePhoto)}" alt="Current profile photo" class="h-20 w-20 rounded-full object-cover" />` : '<span class="flex h-20 w-20 items-center justify-center rounded-full bg-sky-100 text-2xl font-semibold text-sky-700">' + escapeHtml((profile.fullName || teacherName || 'T').trim().charAt(0).toUpperCase()) + '</span>'}</span><span id="teacher-profile-photo-status" class="mt-2 block text-sm text-slate-600" role="status" aria-live="polite"></span></label><div class="mt-3 flex flex-wrap gap-2"><button type="button" data-teacher-photo-source="gallery" class="rounded-full border border-sky-200 bg-white px-3 py-2 text-xs font-semibold text-sky-700">Upload Photo</button><button type="button" data-teacher-photo-source="camera" class="rounded-full border border-emerald-200 bg-emerald-50 px-3 py-2 text-xs font-semibold text-emerald-700">Open Camera</button></div></div></div><div class="mt-5 rounded-2xl border border-slate-200 bg-slate-50 p-4 text-sm text-slate-600">Assigned classes: ${escapeHtml(classes.map((entry) => entry.name || entry.className || entry.grade).filter(Boolean).join(', ') || 'None')}</div><button type="button" data-teacher-workspace-action="save-profile" class="mt-5 rounded-full bg-sky-600 px-5 py-3 text-sm font-semibold text-white">Save profile</button></div>`,
+    profile: `<div class="rounded-4xl border border-slate-200 bg-white p-6 shadow-sm"><p class="text-sm uppercase tracking-[0.3em] text-slate-500">Profile</p><h2 class="mt-2 text-2xl font-semibold text-slate-900">${escapeHtml(profile.fullName || teacherName)}</h2><div class="mt-5 grid gap-4 sm:grid-cols-2"><label class="text-sm font-semibold text-slate-700">Full name<input id="teacher-profile-name" value="${escapeHtml(profile.fullName || teacherName)}" class="mt-2 w-full rounded-2xl border border-slate-200 px-4 py-3 font-normal" /></label><label class="text-sm font-semibold text-slate-700">Teacher ID<input value="${escapeHtml(profile.teacherId || profile.username || '')}" disabled class="mt-2 w-full rounded-2xl border border-slate-200 bg-slate-50 px-4 py-3 font-normal" /></label><label class="text-sm font-semibold text-slate-700">Email<input id="teacher-profile-email" value="${escapeHtml(profile.email || '')}" class="mt-2 w-full rounded-2xl border border-slate-200 px-4 py-3 font-normal" /></label><label class="text-sm font-semibold text-slate-700">Phone<input id="teacher-profile-phone" value="${escapeHtml(profile.phone || '')}" class="mt-2 w-full rounded-2xl border border-slate-200 px-4 py-3 font-normal" /></label><label class="text-sm font-semibold text-slate-700">Department<input id="teacher-profile-department" value="${escapeHtml(profile.department || '')}" class="mt-2 w-full rounded-2xl border border-slate-200 px-4 py-3 font-normal" /></label><label class="text-sm font-semibold text-slate-700">Position<input id="teacher-profile-position" value="${escapeHtml(profile.position || '')}" class="mt-2 w-full rounded-2xl border border-slate-200 px-4 py-3 font-normal" /></label><label class="text-sm font-semibold text-slate-700">Qualification<input id="teacher-profile-qualification" value="${escapeHtml(profile.qualification || '')}" class="mt-2 w-full rounded-2xl border border-slate-200 px-4 py-3 font-normal" /></label><div class="sm:col-span-2"><label class="text-sm font-semibold text-slate-700">Profile photo<input id="teacher-profile-photo" type="file" accept="image/jpeg,image/png,image/gif,image/webp" class="mt-2 w-full rounded-2xl border border-slate-200 px-4 py-3 font-normal" /><span id="teacher-profile-photo-preview" class="mt-2 block">${profile.profilePhoto ? `<img src="${escapeHtml(profile.profilePhoto)}" alt="Current profile photo" class="h-20 w-20 rounded-full object-cover" />` : '<span class="flex h-20 w-20 items-center justify-center rounded-full bg-sky-100 text-2xl font-semibold text-sky-700">' + escapeHtml((profile.fullName || teacherName || 'T').trim().charAt(0).toUpperCase()) + '</span>'}</span><span id="teacher-profile-photo-status" class="mt-2 block text-sm text-slate-600" role="status" aria-live="polite"></span></label><div class="mt-3 flex flex-wrap gap-2"><button type="button" data-teacher-photo-source="gallery" class="rounded-full border border-sky-200 bg-white px-3 py-2 text-xs font-semibold text-sky-700">Upload Photo</button><button type="button" data-teacher-photo-source="camera" class="rounded-full border border-emerald-200 bg-emerald-50 px-3 py-2 text-xs font-semibold text-emerald-700">Open Camera</button></div></div></div><div class="mt-5 rounded-2xl border border-slate-200 bg-slate-50 p-4 text-sm text-slate-600">Assigned classes: ${escapeHtml(classes.map((entry) => entry.name || entry.className || entry.grade).filter(Boolean).join(', ') || 'None')}</div><button type="button" data-teacher-workspace-action="save-profile" class="mt-5 rounded-full bg-sky-600 px-5 py-3 text-sm font-semibold text-white">Save profile</button><div class="mt-6 rounded-2xl border border-sky-100 bg-sky-50 p-4"><p class="font-semibold text-slate-900">Google sign-in</p><p class="mt-1 text-sm text-slate-600">Complete your teacher account setup and sign in with your school password before connecting Google. Your school account remains the source of your role and school access.</p><button id="teacher-connect-google" type="button" class="mt-3 rounded-full border border-sky-200 bg-white px-4 py-2 text-sm font-semibold text-sky-700">Connect Google</button><p id="teacher-connect-google-status" class="mt-2 text-sm text-slate-600" role="status" aria-live="polite"></p></div></div>`,
     settings: `<div class="rounded-4xl border border-slate-200 bg-white p-6 shadow-sm"><p class="text-sm uppercase tracking-[0.3em] text-slate-500">Settings</p><h2 class="mt-2 text-2xl font-semibold text-slate-900">Teacher account settings</h2><p class="mt-4 text-sm text-slate-600">No individual teacher preference store is configured in the current architecture. School-wide settings remain restricted to School Authority.</p><p class="mt-4 rounded-2xl border border-amber-200 bg-amber-50 p-4 text-sm text-amber-800">NOT SUPPORTED: editable teacher settings persistence.</p></div>`,
   };
   const content = sectionMarkup[activeSection] || '';

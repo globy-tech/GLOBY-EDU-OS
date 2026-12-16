@@ -1,5 +1,6 @@
 const fs = require('fs');
 const path = require('path');
+const UNSAFE_JWT_SECRET_PATTERN = /(?:^|[^a-z0-9])(?:dev(?:elopment)?|test|demo|default|sample|example|placeholder|replace(?:[_ -]?me)?|change[_ -]?me|password|secret)(?:$|[^a-z0-9])/i;
 
 function isWithin(parent, candidate) {
   const relative = path.relative(parent, candidate);
@@ -85,8 +86,13 @@ const EXTERNAL_SERVICE_VARIABLES = [
 function assertIsolatedQaConfiguration(env = process.env, backendRoot = path.resolve(__dirname, '..')) {
   if (String(env.GLOBY_QA_MODE || '').trim().toLowerCase() !== 'true') return;
 
-  if (env.NODE_ENV === 'production' || String(env.RENDER_SERVICE_ID || '').trim()) {
+  if (String(env.NODE_ENV || '').trim().toLowerCase() === 'production' || String(env.RENDER_SERVICE_ID || '').trim()) {
     throw new Error('[qa-config] Isolated QA mode is disabled in production.');
+  }
+  if (String(env.HOST || '').trim() !== '127.0.0.1' ||
+      String(env.PORT || '').trim() !== '4001' ||
+      String(env.APP_URL || '').trim() !== 'http://127.0.0.1:4001') {
+    throw new Error('[qa-config] Isolated QA mode must bind to 127.0.0.1 on port 4001.');
   }
   if (String(env.DATA_STORE_MODE || '').trim().toLowerCase() !== 'json') {
     throw new Error('[qa-config] Isolated QA mode requires DATA_STORE_MODE=json.');
@@ -108,27 +114,84 @@ function assertIsolatedQaConfiguration(env = process.env, backendRoot = path.res
   }
 
   const configuredFiles = [
-    ['GLOBY_SCHOOLS_FILE', 'schools.json'],
-    ['GLOBY_AUDIT_FILE', 'audit-logs.json'],
-    ['GLOBY_PASSWORD_RESET_TOKENS_FILE', 'password-reset-tokens.json'],
+    'GLOBY_SCHOOLS_FILE',
+    'GLOBY_AUDIT_FILE',
+    'GLOBY_PASSWORD_RESET_TOKENS_FILE',
   ];
-  for (const [variable, defaultName] of configuredFiles) {
+  for (const variable of configuredFiles) {
     const configuredPath = String(env[variable] || '').trim();
     if (!configuredPath) throw new Error(`[qa-config] ${variable} is required in isolated QA mode.`);
     const resolvedPath = resolveCanonicalPath(configuredPath);
     if (!isWithin(resolvedQaHome, resolvedPath) || resolvedPath === resolvedQaHome) {
       throw new Error(`[qa-config] ${variable} must be inside GLOBY_QA_HOME.`);
     }
+  }
+}
 
-    const protectedPath = resolveCanonicalPath(path.resolve(backendRoot, 'data', defaultName));
-    if (resolvedPath.toLowerCase() === protectedPath.toLowerCase()) {
-      throw new Error(`[qa-config] ${variable} cannot target the repository data store.`);
+function isStrongJwtSecret(value) {
+  const secret = String(value || '').trim();
+  if (Buffer.byteLength(secret, 'utf8') < 32) return false;
+  if (UNSAFE_JWT_SECRET_PATTERN.test(secret)) return false;
+
+  const frequencies = new Map();
+  for (const character of secret) {
+    frequencies.set(character, (frequencies.get(character) || 0) + 1);
+  }
+  let entropy = 0;
+  for (const count of frequencies.values()) {
+    const probability = count / secret.length;
+    entropy -= probability * Math.log2(probability);
+  }
+  return entropy >= 3.5;
+}
+
+function isUnsafeJwtSecret(value) {
+  return UNSAFE_JWT_SECRET_PATTERN.test(String(value || '').trim());
+}
+
+function isMockAuthAllowed(env = process.env, backendRoot = path.resolve(__dirname, '..')) {
+  if (String(env.NODE_ENV || '').trim().toLowerCase() === 'production') return false;
+  if (String(env.RENDER_SERVICE_ID || '').trim()) return false;
+  if (String(env.GLOBY_QA_MODE || '').trim().toLowerCase() !== 'true') return false;
+  const accessSecret = String(env.JWT_ACCESS_SECRET || '').trim();
+  const refreshSecret = String(env.JWT_REFRESH_SECRET || '').trim();
+  if (!isStrongJwtSecret(accessSecret) || !isStrongJwtSecret(refreshSecret) || accessSecret === refreshSecret) return false;
+
+  try {
+    assertIsolatedQaConfiguration(env, backendRoot);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function isDevelopmentFallbackAuthAllowed(env = process.env, backendRoot = path.resolve(__dirname, '..')) {
+  const nodeEnvironment = String(env.NODE_ENV || '').trim().toLowerCase();
+  if (!['development', 'test'].includes(nodeEnvironment) || String(env.RENDER_SERVICE_ID || '').trim()) return false;
+
+  const host = String(env.HOST || '127.0.0.1').trim().toLowerCase();
+  if (!['127.0.0.1', '::1', 'localhost'].includes(host)) return false;
+
+  const qaMode = String(env.GLOBY_QA_MODE || '').trim().toLowerCase();
+  if (qaMode === 'true') return isMockAuthAllowed(env, backendRoot);
+  if (qaMode && qaMode !== 'false') return false;
+  if (nodeEnvironment === 'test') {
+    try {
+      assertTestDataFilePath(env, 'GLOBY_SCHOOLS_FILE', backendRoot);
+      assertTestDataFilePath(env, 'GLOBY_AUDIT_FILE', backendRoot);
+    } catch {
+      return false;
     }
   }
+  return true;
 }
 
 module.exports = {
   assertIsolatedQaConfiguration,
+  isMockAuthAllowed,
+  isDevelopmentFallbackAuthAllowed,
+  isStrongJwtSecret,
+  isUnsafeJwtSecret,
   assertTestDataFilePath,
   EXTERNAL_SERVICE_VARIABLES,
 };

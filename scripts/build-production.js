@@ -4,12 +4,14 @@ const { execFileSync } = require('child_process');
 
 const projectRoot = path.resolve(__dirname, '..');
 const marketingRoot = path.join(projectRoot, 'frontend', 'marketing');
-const outputRoot = path.join(projectRoot, 'dist', 'frontend');
+const outputRoot = process.env.GLOBY_BUILD_OUTPUT
+  ? path.resolve(process.env.GLOBY_BUILD_OUTPUT)
+  : path.join(projectRoot, 'dist', 'frontend');
 const generatedCssPath = path.join(outputRoot, 'src', 'styles.generated.css');
 const tailwindCliPath = path.join(projectRoot, 'node_modules', '@tailwindcss', 'cli', 'dist', 'index.mjs');
 
 function removeOutput() {
-  fs.rmSync(path.join(projectRoot, 'dist'), { recursive: true, force: true });
+  fs.rmSync(outputRoot, { recursive: true, force: true });
 }
 
 function copyMarketingApp() {

@@ -13,6 +13,7 @@ jest.mock('../auth.service', () => ({
   }),
 }));
 
+const authService = require('../auth.service');
 const authRouter = require('../auth.controller');
 
 function createTestServer() {
@@ -50,6 +51,22 @@ describe('Prisma login rate limiting', () => {
     expect(result.response.status).toBe(200);
     expect(result.body.status).toBe('ok');
     expect(result.body.user.roles).toContain('school_authority');
+  });
+
+  test('returns a generic client error for unexpected Prisma login failures', async () => {
+    authService.login.mockRejectedValueOnce(new Error('postgresql password and internal host exposed'));
+
+    const result = await postLogin(server.address().port, {
+      schoolId: 'prisma-internal-error-school',
+      username: 'authority@prisma.test',
+      password: 'WrongPassword!1',
+    });
+
+    expect(result.response.status).toBe(401);
+    expect(result.body).toEqual({
+      status: 'error',
+      message: 'Unable to sign in. Please check your details.',
+    });
   });
 
   test('repeated failed Prisma logins are eventually rate limited', async () => {

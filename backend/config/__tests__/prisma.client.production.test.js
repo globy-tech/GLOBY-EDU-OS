@@ -57,4 +57,28 @@ describe('production datastore selection', () => {
 
     expect(require('../prisma.client').__stub).toBe(true);
   });
+
+  test('initializes Prisma with the PostgreSQL adapter and configured connection string', () => {
+    const connectionString = 'postgresql://test:test@localhost:5432/globyedu_test';
+    process.env.NODE_ENV = 'development';
+    process.env.DATABASE_URL = connectionString;
+
+    const prismaClientConstructor = jest.fn(function PrismaClientMock(options) {
+      this.options = options;
+    });
+    const prismaPgConstructor = jest.fn(function PrismaPgMock(options) {
+      this.options = options;
+    });
+
+    jest.doMock('@prisma/client', () => ({ PrismaClient: prismaClientConstructor }));
+    jest.doMock('@prisma/adapter-pg', () => ({ PrismaPg: prismaPgConstructor }));
+
+    const prisma = require('../prisma.client');
+
+    expect(prismaPgConstructor).toHaveBeenCalledWith({ connectionString });
+    expect(prismaClientConstructor).toHaveBeenCalledWith({
+      adapter: expect.objectContaining({ options: { connectionString } }),
+    });
+    expect(prisma.__stub).toBeUndefined();
+  });
 });

@@ -40,6 +40,21 @@ function canManageUserSession(req, userId) {
   return req.user?.userId === userId || roles.some((role) => String(role).toLowerCase() === 'super_admin');
 }
 
+function getSafePrismaLoginError(error) {
+  const message = String(error?.message || '').trim();
+  const safeMessages = new Set([
+    'Invalid credentials',
+    'Tenant not found',
+    'School account is not active',
+    'User account is not active',
+    'User account is not active.',
+    'Password update is still being synchronized.',
+    'Email must be verified before signing in.',
+  ]);
+  if (safeMessages.has(message)) return message;
+  return 'Unable to sign in. Please check your details.';
+}
+
 function sessionCookieOptions() {
   return {
     httpOnly: true,
@@ -114,8 +129,9 @@ router.post('/register', async (req, res) => {
     const trialStartedAt = new Date();
     const trialEndsAt = createTrialEndDate(trialStartedAt);
     const schoolId = payload.schoolId || null;
+    const normalizedSchoolName = String(payload.schoolName).trim();
     const schoolPayload = {
-      name: payload.schoolName,
+      name: normalizedSchoolName,
       ...(schoolId ? { schoolId, tenantId: schoolId } : {}),
       country: payload.country || payload.schoolCountry || null,
       region: payload.state || payload.region || null,
@@ -313,27 +329,32 @@ router.post('/sessions/revoke', authMiddleware, async (req, res) => {
 router.post('/login', async (req, res) => {
   const { schoolId, username, password } = req.body || {};
   const loginAttemptKey = getLoginAttemptKey({ schoolId, username, platformAdminMode: false });
-  if (isLoginRateLimited(loginAttemptKey)) {
+  if (await isLoginRateLimited(loginAttemptKey)) {
     await recordAuditEvent({ req, tenantId: schoolId || null, action: 'auth.login_rate_limited', resourceType: 'user', success: false, metadata: { loginType: 'prisma' } });
     return res.status(429).json({ status: 'error', message: 'Too many failed sign-in attempts. Please try again later.' });
   }
 
   try {
     if (!schoolId || !username || !password) {
-      recordLoginFailure(loginAttemptKey);
+      await recordLoginFailure(loginAttemptKey);
       await recordAuditEvent({ req, tenantId: schoolId || null, action: 'auth.login_failed', resourceType: 'user', success: false, metadata: { loginType: 'prisma', reason: 'missing_credentials' } });
       return res.status(400).json({ status: 'error', message: 'Missing credentials' });
     }
 
     const result = await authService.login(schoolId, username, password);
-    clearLoginFailures(loginAttemptKey);
+    await clearLoginFailures(loginAttemptKey);
     setRefreshCookie(res, result.refreshToken);
     await recordAuditEvent({ req, actorId: result.user.id, actorRole: result.user.roles?.[0], tenantId: result.user.tenantId || schoolId, action: 'auth.login_succeeded', resourceType: 'user', resourceId: result.user.id, metadata: { loginType: 'prisma' } });
     return res.json({ status: 'ok', accessToken: result.accessToken, user: { id: result.user.id, email: result.user.email, roles: result.user.roles } });
   } catch (err) {
-    recordLoginFailure(loginAttemptKey);
-    await recordAuditEvent({ req, tenantId: schoolId || null, action: 'auth.login_failed', resourceType: 'user', success: false, metadata: { loginType: 'prisma' } });
-    return res.status(401).json({ status: 'error', message: err.message });
+    await recordLoginFailure(loginAttemptKey);
+    await recordAuditEvent({ req, tenantId: schoolId || null, action: 'auth.login_failed', resourceType: 'user', success: false, metadata: { loginType: 'prisma', errorName: String(err?.name || 'Error').slice(0, 60) } });
+    if (getSafePrismaLoginError(err) === 'Unable to sign in. Please check your details.') {
+      console.warn('[auth.controller] Prisma login failed for an unexpected reason.', {
+        errorName: String(err?.name || 'Error').replace(/[^A-Za-z0-9_.-]/g, '').slice(0, 60),
+      });
+    }
+    return res.status(401).json({ status: 'error', message: getSafePrismaLoginError(err) });
   }
 });
 
@@ -413,6 +434,15 @@ router.post('/logout', async (req, res) => {
 router.post('/forgot-password', async (req, res) => {
   try {
     const { email, loginType = 'school' } = req.body || {};
+    const recoveryAttemptKey = getLoginAttemptKey({
+      username: `forgot:${String(email || '').trim().toLowerCase()}`,
+      platformAdminMode: false,
+      ip: req.ip,
+    });
+    if (await isLoginRateLimited(recoveryAttemptKey)) {
+      return res.status(429).json({ status: 'error', message: 'Too many recovery requests. Please try again later.' });
+    }
+    await recordLoginFailure(recoveryAttemptKey);
     const appUrl = getAppUrl();
     const result = await authService.forgotPassword(email, {
       loginType,
@@ -429,8 +459,15 @@ router.post('/forgot-password', async (req, res) => {
         throw new Error('Password reset email could not be delivered.');
       }
     }
+    await clearLoginFailures(recoveryAttemptKey);
     return res.json({ status: 'ok' });
   } catch (err) {
+    const recoveryAttemptKey = getLoginAttemptKey({
+      username: `forgot:${String(req.body?.email || '').trim().toLowerCase()}`,
+      platformAdminMode: false,
+      ip: req.ip,
+    });
+    await recordLoginFailure(recoveryAttemptKey);
     const errorCode = String(err?.code || '').replace(/[^A-Za-z0-9._/-]/g, '').slice(0, 80);
     await recordAuditEvent({
       req,
@@ -447,8 +484,18 @@ router.post('/forgot-password', async (req, res) => {
 router.post('/reset-password', async (req, res) => {
   try {
     const { token, password } = req.body || {};
+    const resetAttemptKey = getLoginAttemptKey({
+      username: 'reset-password',
+      platformAdminMode: false,
+      ip: req.ip,
+    });
+    if (await isLoginRateLimited(resetAttemptKey)) {
+      return res.status(429).json({ status: 'error', message: 'Too many password-reset attempts. Please try again later.' });
+    }
+    await recordLoginFailure(resetAttemptKey);
     const result = await authService.resetPassword(token, password);
     await recordAuditEvent({ req, action: 'auth.password_reset', resourceType: 'user', metadata: { initiatedBy: 'recovery_token' } });
+    await clearLoginFailures(resetAttemptKey);
     return res.json({ status: 'ok', ...(result && typeof result === 'object' ? result : {}) });
   } catch (err) {
     await recordAuditEvent({ req, action: 'auth.password_reset_failed', resourceType: 'user', success: false });

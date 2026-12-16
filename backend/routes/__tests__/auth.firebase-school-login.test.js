@@ -1,4 +1,5 @@
 const express = require('express');
+const crypto = require('crypto');
 
 describe('Firebase-backed school login route', () => {
   let app;
@@ -8,10 +9,14 @@ describe('Firebase-backed school login route', () => {
   let fallbackSchool;
   const originalDataStoreMode = process.env.DATA_STORE_MODE;
   const originalQaMode = process.env.GLOBY_QA_MODE;
+  const originalAccessSecret = process.env.JWT_ACCESS_SECRET;
+  const originalRefreshSecret = process.env.JWT_REFRESH_SECRET;
 
   beforeAll(async () => {
     process.env.DATA_STORE_MODE = 'firebase';
     process.env.GLOBY_QA_MODE = 'true';
+    process.env.JWT_ACCESS_SECRET = crypto.randomBytes(48).toString('base64');
+    process.env.JWT_REFRESH_SECRET = crypto.randomBytes(48).toString('base64');
     jest.resetModules();
     jest.doMock('../../firebase.data', () => ({ isFirebaseDataConfigured: () => true }));
     jest.doMock('../../firebase.core', () => ({
@@ -63,6 +68,10 @@ describe('Firebase-backed school login route', () => {
     else process.env.DATA_STORE_MODE = originalDataStoreMode;
     if (originalQaMode === undefined) delete process.env.GLOBY_QA_MODE;
     else process.env.GLOBY_QA_MODE = originalQaMode;
+    if (originalAccessSecret === undefined) delete process.env.JWT_ACCESS_SECRET;
+    else process.env.JWT_ACCESS_SECRET = originalAccessSecret;
+    if (originalRefreshSecret === undefined) delete process.env.JWT_REFRESH_SECRET;
+    else process.env.JWT_REFRESH_SECRET = originalRefreshSecret;
     jest.dontMock('../../firebase.data');
     jest.dontMock('../../firebase.core');
     jest.dontMock('../../modules/auth/auth.service');

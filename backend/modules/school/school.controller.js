@@ -240,7 +240,8 @@ router.post('/', authMiddleware, roleGuard(['super_admin']), async (req, res) =>
     await auditSchoolAction(req, { action: 'school.created', resourceType: 'school', resourceId: school.schoolId || school.id, tenantId: school.schoolId || school.id });
     return res.status(201).json({ status: 'ok', school });
   } catch (err) {
-    return res.status(500).json({ status: 'error', message: err.message });
+    console.error('Unable to create school:', err);
+    return res.status(500).json({ status: 'error', message: 'Unable to create school.' });
   }
 });
 
@@ -251,7 +252,7 @@ router.get('/', authMiddleware, roleGuard(['super_admin']), async (req, res) => 
     const list = await schoolService.listSchools(search);
     return res.json({ status: 'ok', schools: list });
   } catch (err) {
-    return res.status(500).json({ status: 'error', message: err.message });
+    return res.status(500).json({ status: 'error', message: 'Unable to load schools.' });
   }
 });
 
@@ -261,7 +262,7 @@ router.get('/summary', authMiddleware, roleGuard(['super_admin']), async (req, r
     const summary = await schoolService.getPlatformSummary({ days: req.query.days });
     return res.json({ status: 'ok', summary });
   } catch (err) {
-    return res.status(500).json({ status: 'error', message: err.message });
+    return res.status(500).json({ status: 'error', message: 'Unable to load the school dashboard summary.' });
   }
 });
 
@@ -271,7 +272,7 @@ router.get('/archived', authMiddleware, roleGuard(['super_admin']), async (req, 
     const schools = await schoolService.listArchivedSchools(req.query.search || '', req.query.status || '');
     return res.json({ status: 'ok', schools });
   } catch (err) {
-    return res.status(500).json({ status: 'error', message: err.message });
+    return res.status(500).json({ status: 'error', message: 'Unable to load archived schools.' });
   }
 });
 
@@ -539,11 +540,27 @@ router.delete('/:schoolId/support-tickets/:ticketId', authMiddleware, tenantMidd
   }
 });
 
+router.get('/:schoolId/academic-dashboard', authMiddleware, tenantMiddleware, roleGuard(['school_head', 'school_authority', 'teacher', 'super_admin']), async (req, res) => {
+  try {
+    const response = await schoolService.getAcademicDashboardData(
+      req.params.schoolId,
+      req.user || {},
+      req.tenant || null,
+      req.tenantComplete === true,
+    );
+    return res.json({ status: 'ok', ...response });
+  } catch (err) {
+    return res.status(500).json({ status: 'error', message: 'Unable to load academic data.' });
+  }
+});
+
 // GET /api/v1/schools/:schoolId - School Admin or Super Admin
 router.get('/:schoolId', authMiddleware, tenantMiddleware, async (req, res) => {
   try {
     const schoolId = req.params.schoolId;
-    const school = await schoolService.getSchoolBySchoolId(schoolId);
+    const school = req.tenantComplete && req.tenant
+      ? req.tenant
+      : await schoolService.getSchoolBySchoolId(schoolId);
     if (!school) return res.status(404).json({ status: 'error', message: 'School not found' });
     const roles = Array.isArray(req.user?.roles) ? req.user.roles : [];
     const responseSchool = roles.includes('teacher')
@@ -738,7 +755,7 @@ router.put('/:schoolId', authMiddleware, tenantMiddleware, roleGuard(['school_he
     const updated = await schoolService.updateSchool(school.id, payload);
     return res.json({ status: 'ok', school: schoolService.sanitizeSchoolResponse(updated) });
   } catch (err) {
-    return res.status(500).json({ status: 'error', message: err.message });
+    return res.status(500).json({ status: 'error', message: 'Unable to update school.' });
   }
 });
 
@@ -752,7 +769,7 @@ router.delete('/:schoolId', authMiddleware, roleGuard(['super_admin']), async (r
     await auditSchoolAction(req, { action: 'school.suspended', resourceType: 'school', resourceId: schoolId });
     return res.json({ status: 'ok', school: schoolService.sanitizeSchoolResponse(suspended) });
   } catch (err) {
-    return res.status(500).json({ status: 'error', message: err.message });
+    return res.status(500).json({ status: 'error', message: 'Unable to load entity records.' });
   }
 });
 
@@ -766,7 +783,7 @@ router.post('/:schoolId/activate', authMiddleware, roleGuard(['super_admin']), a
     await auditSchoolAction(req, { action: 'school.activated', resourceType: 'school', resourceId: schoolId });
     return res.json({ status: 'ok', school: activated });
   } catch (err) {
-    return res.status(500).json({ status: 'error', message: err.message });
+    return res.status(500).json({ status: 'error', message: 'Unable to complete school search.' });
   }
 });
 

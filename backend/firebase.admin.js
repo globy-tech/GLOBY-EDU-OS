@@ -1,22 +1,44 @@
-const { applicationDefault, cert, getApps, initializeApp } = require('firebase-admin/app');
-const { getAuth } = require('firebase-admin/auth');
-const { getFirestore } = require('firebase-admin/firestore');
-const { getStorage } = require('firebase-admin/storage');
-
 const DEFAULT_PROJECT_ID = 'globyedu-os';
+
+let firebaseAppModules;
+let firebaseAuthModule;
+let firebaseFirestoreModule;
+let firebaseStorageModule;
+
+function getFirebaseAppModules() {
+  if (!firebaseAppModules) {
+    firebaseAppModules = require('firebase-admin/app');
+  }
+  return firebaseAppModules;
+}
+
+function getFirebaseAuthModule() {
+  if (!firebaseAuthModule) firebaseAuthModule = require('firebase-admin/auth');
+  return firebaseAuthModule;
+}
+
+function getFirebaseFirestoreModule() {
+  if (!firebaseFirestoreModule) firebaseFirestoreModule = require('firebase-admin/firestore');
+  return firebaseFirestoreModule;
+}
+
+function getFirebaseStorageModule() {
+  if (!firebaseStorageModule) firebaseStorageModule = require('firebase-admin/storage');
+  return firebaseStorageModule;
+}
 
 function getProjectId() {
   return String(process.env.FIREBASE_PROJECT_ID || process.env.GCLOUD_PROJECT || process.env.GOOGLE_CLOUD_PROJECT || '').trim();
 }
 
 function getConfiguredProjectId() {
-  return getProjectId() || (process.env.NODE_ENV !== 'production' ? DEFAULT_PROJECT_ID : '');
+  return getProjectId();
 }
 
 function isActiveFirebaseProjectConfigured() {
   const configuredProjectId = getConfiguredProjectId();
   if (!configuredProjectId) return false;
-  const activeProjectId = String(getApps()[0]?.options?.projectId || configuredProjectId).trim();
+  const activeProjectId = String(getFirebaseAppModules().getApps()[0]?.options?.projectId || configuredProjectId).trim();
   return activeProjectId === configuredProjectId;
 }
 
@@ -44,21 +66,33 @@ function getFirebaseConfigurationStatus() {
   const hasServiceAccount = Boolean(clientEmail && privateKey);
   const partialServiceAccount = Boolean(clientEmail) !== Boolean(privateKey);
   const validServiceAccount = hasServiceAccount && /-----BEGIN PRIVATE KEY-----/.test(privateKey) && /-----END PRIVATE KEY-----/.test(privateKey);
+  const publicClientMissingFields = [
+    'FIREBASE_API_KEY',
+    'FIREBASE_AUTH_DOMAIN',
+    'FIREBASE_PROJECT_ID',
+    'FIREBASE_APP_ID',
+  ].filter((variable) => !String(process.env[variable] || '').trim());
   const applicationDefaultAvailable = Boolean(
     process.env.GOOGLE_APPLICATION_CREDENTIALS || process.env.K_SERVICE || process.env.GAE_ENV ||
     process.env.GCE_METADATA_HOST || process.env.GOOGLE_CLOUD_PROJECT || process.env.GCLOUD_PROJECT
   );
 
   return {
-    projectIdConfigured: Boolean(projectId || (process.env.NODE_ENV !== 'production' && DEFAULT_PROJECT_ID)),
+    projectIdConfigured: Boolean(projectId),
     serviceAccountConfigured: validServiceAccount,
     serviceAccountIncomplete: partialServiceAccount,
     applicationDefaultAvailable,
-    publicClientConfigured: Boolean(
-      process.env.FIREBASE_API_KEY && process.env.FIREBASE_AUTH_DOMAIN &&
-      process.env.FIREBASE_APP_ID && process.env.FIREBASE_PROJECT_ID
-    ),
+    publicClientConfigured: publicClientMissingFields.length === 0,
+    publicClientMissingFields,
   };
+}
+
+function assertFirebaseWebConfiguration(status, context) {
+  if (status.publicClientMissingFields.length) {
+    throw new Error(
+      `Firebase web configuration is incomplete: ${status.publicClientMissingFields.join(', ')} are required ${context}.`,
+    );
+  }
 }
 
 function assertFirebaseConfiguration() {
@@ -67,8 +101,23 @@ function assertFirebaseConfiguration() {
   if (isRenderService && !isProduction) {
     throw new Error('Render production requires NODE_ENV=production.');
   }
-  if (!isProduction && !isRenderService) return;
-  if (String(process.env.DATA_STORE_MODE || '').trim().toLowerCase() !== 'firebase') {
+  const firebaseDataMode = String(process.env.DATA_STORE_MODE || '').trim().toLowerCase() === 'firebase';
+  if (!isProduction && !isRenderService) {
+    if (!firebaseDataMode) return;
+    if (!String(process.env.FIREBASE_PROJECT_ID || '').trim()) {
+      throw new Error('Firebase test mode requires an explicit FIREBASE_PROJECT_ID.');
+    }
+    const status = getFirebaseConfigurationStatus();
+    if (status.serviceAccountIncomplete) {
+      throw new Error('Firebase test mode requires both FIREBASE_CLIENT_EMAIL and FIREBASE_PRIVATE_KEY, or Application Default Credentials.');
+    }
+    if (!status.serviceAccountConfigured && !status.applicationDefaultAvailable) {
+      throw new Error('Firebase test mode requires Firebase Admin credentials or Application Default Credentials.');
+    }
+    assertFirebaseWebConfiguration(status, 'when DATA_STORE_MODE=firebase.');
+    return;
+  }
+  if (!firebaseDataMode) {
     throw new Error('Production requires DATA_STORE_MODE=firebase.');
   }
   const status = getFirebaseConfigurationStatus();
@@ -77,6 +126,7 @@ function assertFirebaseConfiguration() {
   if (!status.serviceAccountConfigured && !status.applicationDefaultAvailable) {
     throw new Error('Firebase configuration is incomplete: Firebase Admin credentials or Application Default Credentials are required in production.');
   }
+  assertFirebaseWebConfiguration(status, 'in production.');
   if (status.serviceAccountConfigured && !/^[^\s@]+@[^\s@]+\.iam\.gserviceaccount\.com$/.test(String(process.env.FIREBASE_CLIENT_EMAIL || '').trim())) {
     throw new Error('Firebase configuration is invalid: FIREBASE_CLIENT_EMAIL is not a service-account email.');
   }
@@ -100,6 +150,7 @@ function isFirebaseConfigured() {
 
 function getFirebaseCredential() {
   assertFirebaseConfiguration();
+  const { applicationDefault, cert } = getFirebaseAppModules();
   const clientEmail = String(process.env.FIREBASE_CLIENT_EMAIL || '').trim();
   const privateKey = String(process.env.FIREBASE_PRIVATE_KEY || '').replace(/\\n/g, '\n');
   if (clientEmail && privateKey) {
@@ -114,6 +165,7 @@ function getFirebaseCredential() {
 
 function initializeFirebaseAdmin() {
   assertFirebaseAdminEnabled();
+  const { getApps, initializeApp } = getFirebaseAppModules();
   const apps = getApps();
   if (apps.length > 0) return assertFirebaseAdminProject(apps[0]);
 
@@ -130,9 +182,9 @@ function getFirebaseAdmin() {
   const app = initializeFirebaseAdmin();
   return {
     app,
-    auth: () => getAuth(app),
-    firestore: () => getFirestore(app),
-    storage: () => getStorage(app),
+    auth: () => getFirebaseAuthModule().getAuth(app),
+    firestore: () => getFirebaseFirestoreModule().getFirestore(app),
+    storage: () => getFirebaseStorageModule().getStorage(app),
   };
 }
 

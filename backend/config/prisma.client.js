@@ -62,7 +62,9 @@ if (firebaseDataMode) {
     try {
       // eslint-disable-next-line global-require
       const { PrismaClient } = require('@prisma/client');
-      prisma = new PrismaClient();
+      const { PrismaPg } = require('@prisma/adapter-pg');
+      const adapter = new PrismaPg({ connectionString: process.env.DATABASE_URL });
+      prisma = new PrismaClient({ adapter });
     } catch (err) {
       if (process.env.NODE_ENV === 'production') {
         throw err;

@@ -29,8 +29,15 @@ function validateRegistrationPayload(payload, existingSchools = []) {
     'ghana', 'nigeria', 'kenya', 'uganda', 'south africa', 'united kingdom', 'united states', 'canada', 'india', 'australia', 'rwanda', 'tanzania', 'zambia', 'egypt', 'morocco',
   ];
 
-  if (!String(payload?.schoolName || '').trim()) {
+  const schoolName = String(payload?.schoolName || '').trim();
+  if (!schoolName) {
     errors.push('School name is required.');
+  }
+  if (schoolName.length > 120) {
+    errors.push('School name must be 120 characters or fewer.');
+  }
+  if (/[\u0000-\u001f<>]/.test(schoolName)) {
+    errors.push('School name must not contain HTML or control characters.');
   }
 
   const normalizedSchoolName = String(payload?.schoolName || '').trim().toLowerCase();

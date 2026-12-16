@@ -488,6 +488,41 @@ test('teacher login with another valid School ID returns a generic authenticatio
   expect(body).toEqual({ status: 'error', message: 'Unable to sign in. Please check your details.' });
 });
 
+test('a Google UID linked to one school cannot be reused for a matching email in another school', async () => {
+  const duplicateUserId = 'release-duplicate-authority';
+  collectionRecords('users').set(duplicateUserId, {
+    id: duplicateUserId,
+    email: accounts[1].identifier,
+    username: accounts[1].identifier,
+    schoolId: OTHER_SCHOOL_ID,
+    tenantId: OTHER_SCHOOL_ID,
+    role: 'school_authority',
+    roles: ['school_authority'],
+    status: 'active',
+    isVerified: true,
+    platformAdmin: false,
+  });
+
+  const response = await fetch(`http://127.0.0.1:${server.address().port}/api/v1/auth/firebase-login`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      idToken: 'firebase-school_authority',
+      schoolId: OTHER_SCHOOL_ID,
+      identifier: accounts[1].identifier,
+      loginType: 'school_authority',
+    }),
+  });
+
+  expect(response.status).toBe(401);
+  expect(collectionRecords('users').get(duplicateUserId).firebaseUid).toBeUndefined();
+  expect(mockState.claims.get(accounts[1].uid)).toMatchObject({
+    role: 'school_authority',
+    tenantId: SCHOOL_ID,
+    schoolId: SCHOOL_ID,
+  });
+});
+
 test('Firebase logout revokes the old Firestore-backed access session and a new login works', async () => {
   const port = server.address().port;
   const firstLogin = await login(port, accounts[0]);

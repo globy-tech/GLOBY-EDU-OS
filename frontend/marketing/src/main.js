@@ -15,14 +15,10 @@ import { ResetPasswordPage } from './pages/reset-password.js';
 import { ChangePasswordPage } from './pages/change-password.js';
 import { VerifyEmailPage } from './pages/verify-email.js';
 import { LegalPage } from './pages/legal.js';
-import { AdminPage, attachAdminSectionHandlers, attachWebsiteCMSHandlers } from './pages/admin.js';
 import { matchesAdminSchoolFilter } from './utils/school-management-filters.mjs';
-import { getAdminState } from './pages/admin-state.js';
-import { PlatformAdminPage } from './pages/platform-admin.js';
-import { SchoolDashboardPage, SchoolAuthorityDashboard, TeacherDashboard, StudentDashboard } from './pages/school-dashboard.js';
-import { fetchSchoolSummary, fetchSchoolDetails, updateSchoolDetails, createFeePayment, createSchoolInvoice, createSchoolRefundRequest, startSchoolInvoiceCheckout, verifySchoolInvoicePayment, searchSchoolData, fetchSchoolEntities, createSchoolEntity, resendTeacherInvitation, updateSchoolEntity, deleteSchoolEntity, restoreSchoolEntity, fetchArchiveDeletionPreview, permanentlyDeleteSchoolEntity, requestStudentDeletion, resolveStudentDeletionRequest, fetchAdmissions, createAdmission, updateAdmission, decideAdmission, fetchProgressionPreview, confirmStudentProgression, fetchSchoolCalendar, createSchoolCalendarEvent, updateSchoolCalendarEvent, fetchTeacherAttendanceTasks, fetchAdminDashboardSummary, fetchPlatformAuditLogs, fetchSchoolActivity, fetchAdminSchoolList, fetchArchivedAdminSchools, createAdminSchool, updateAdminSchool, deleteAdminSchool, activateAdminSchool, fetchWorkspaceMessages, fetchMessageRecipients, createWorkspaceMessage, updateWorkspaceMessage, deleteWorkspaceMessage, fetchSupportTickets, createSupportTicket, updateSupportTicket, deleteSupportTicket, fetchAssignments, fetchLessons, createAssignment, createLesson, submitAssignment } from './api/school.js';
+import { fetchSchoolSummary, fetchSchoolDetails, fetchAcademicDashboardData, updateSchoolDetails, createFeePayment, createSchoolInvoice, createSchoolRefundRequest, startSchoolInvoiceCheckout, verifySchoolInvoicePayment, searchSchoolData, fetchSchoolEntities, createSchoolEntity, resendTeacherInvitation, updateSchoolEntity, deleteSchoolEntity, restoreSchoolEntity, fetchArchiveDeletionPreview, permanentlyDeleteSchoolEntity, requestStudentDeletion, resolveStudentDeletionRequest, fetchAdmissions, createAdmission, updateAdmission, decideAdmission, fetchProgressionPreview, confirmStudentProgression, fetchSchoolCalendar, createSchoolCalendarEvent, updateSchoolCalendarEvent, fetchTeacherAttendanceTasks, fetchAdminDashboardSummary, fetchPlatformAuditLogs, fetchSchoolActivity, fetchAdminSchoolList, fetchArchivedAdminSchools, createAdminSchool, updateAdminSchool, deleteAdminSchool, activateAdminSchool, fetchWorkspaceMessages, fetchMessageRecipients, createWorkspaceMessage, updateWorkspaceMessage, deleteWorkspaceMessage, fetchSupportTickets, createSupportTicket, updateSupportTicket, deleteSupportTicket, fetchAssignments, fetchLessons, createAssignment, createLesson, submitAssignment } from './api/school.js';
 import { studentLogin, teacherLogin, schoolAuthorityLogin, schoolLogin as apiLogin, firebaseLogin as apiFirebaseLogin, linkFirebaseIdentity, platformAdminLogin, logout as apiLogout, refreshAuthSession, forgotPassword as apiForgot, register as apiRegister, confirmFirebasePasswordReset, changePassword as apiChangePassword } from './api/auth.js';
-import { isFirebaseConfigured, firebaseSignInWithEmail, firebaseSignInWithGoogle, firebaseLinkGoogle, firebaseApplyActionCode, firebaseSignOutUser } from './firebase/firebase-client.js';
+import { isFirebaseConfigured, firebaseSignInWithEmail, firebaseSignInWithGoogle, firebaseLinkGoogleToCurrentUser, firebaseApplyActionCode, firebaseSignOutUser } from './firebase/firebase-client.js';
 import { buildChangedFieldsPayload, buildSchoolCollectionPayload, buildSchoolEntityPayload, normalizeAttendanceStatus, buildAttendanceRoster, replaceAttendanceSession } from './utils/school-dashboard-actions.js?v=20261022-attendance-history';
 import { showGlobalPwaNotice } from './utils/pwa-notifications.js';
 import { MAX_FILE_UPLOAD_BYTES, validateImageUpload, validateProfileImageUpload } from './utils/file-upload-validation.js';
@@ -39,6 +35,54 @@ const SESSION_LIMIT = 2;
 const PWA_STATUS_ID = 'globyedu-pwa-status';
 const PROFILE_PHOTO_URL_CACHE_DURATION_MS = 50 * 60 * 1000;
 const refreshedProfilePhotoUrls = new Map();
+let schoolDashboardModulePromise = null;
+let adminModulePromise = null;
+let platformAdminModulePromise = null;
+
+function loadSchoolDashboardModule() {
+  if (!schoolDashboardModulePromise) {
+    schoolDashboardModulePromise = import('./pages/school-dashboard.js').catch((error) => {
+      schoolDashboardModulePromise = null;
+      throw error;
+    });
+  }
+  return schoolDashboardModulePromise;
+}
+
+function loadAdminModule() {
+  if (!adminModulePromise) {
+    adminModulePromise = import('./pages/admin.js').catch((error) => {
+      adminModulePromise = null;
+      throw error;
+    });
+  }
+  return adminModulePromise;
+}
+
+function loadPlatformAdminModule() {
+  if (!platformAdminModulePromise) {
+    platformAdminModulePromise = import('./pages/platform-admin.js').catch((error) => {
+      platformAdminModulePromise = null;
+      throw error;
+    });
+  }
+  return platformAdminModulePromise;
+}
+
+function renderLazyModuleFailure(navigationId = routeGeneration) {
+  if (navigationId !== routeGeneration || !root) return;
+  root.innerHTML = `
+    <main class="mx-auto flex min-h-screen max-w-3xl items-center px-6 py-16">
+      <section class="w-full rounded-3xl border border-slate-200 bg-white p-8 shadow-xl sm:p-12" role="alert">
+        <p class="text-sm font-semibold uppercase text-slate-500">Loading unavailable</p>
+        <h1 class="mt-4 text-3xl font-semibold text-slate-900">We could not load this section</h1>
+        <p class="mt-4 text-slate-600">Please retry. Your session and permissions have not changed.</p>
+        <button type="button" data-lazy-module-retry class="mt-8 rounded-full bg-slate-900 px-5 py-3 text-sm font-semibold text-white">Retry</button>
+      </section>
+    </main>
+  `;
+  root.querySelector('[data-lazy-module-retry]')?.addEventListener('click', () => window.location.reload());
+}
 
 function dispatchMaintenanceResponse(response, data) {
   if (response.status === 503 && data?.code === 'MAINTENANCE_MODE') {
@@ -140,26 +184,113 @@ function renderNotFoundPage() {
   });
 }
 
-async function ensureSchoolAccessIsActive() {
+function matchesValidatedSchoolContext(context, schoolId, token, role, navigationId) {
+  const accessTokenExpiresAt = getAccessTokenExpiresAt(token);
+  const sessionExpiresAt = Number(localStorage.getItem('globyedu_sessionExpiresAt') || 0);
+  return Boolean(
+    context?.schoolResult &&
+    context.schoolId === schoolId &&
+    context.token === token &&
+    context.role === role &&
+    context.navigationId === navigationId &&
+    localStorage.getItem('globyedu_schoolId') === schoolId &&
+    getAccessToken() === token &&
+    getUserRole() === role &&
+    (!accessTokenExpiresAt || accessTokenExpiresAt > Date.now()) &&
+    (!sessionExpiresAt || sessionExpiresAt > Date.now())
+  );
+}
+
+function renderSchoolAccessCheckingPage() {
+  if (!root) return;
+  root.innerHTML = `
+    <main class="mx-auto flex min-h-screen max-w-3xl items-center px-6 py-16">
+      <p class="text-sm text-slate-500" role="status">Verifying school access...</p>
+    </main>
+  `;
+}
+
+function renderSchoolAccessUnavailablePage() {
+  if (!root) return;
+  root.innerHTML = `
+    <main class="mx-auto flex min-h-screen max-w-3xl items-center px-6 py-16">
+      <section class="w-full rounded-3xl border border-slate-200 bg-white p-8 shadow-xl sm:p-12" role="alert">
+        <p class="text-sm font-semibold uppercase text-slate-500">School access</p>
+        <h1 class="mt-4 text-3xl font-semibold text-slate-900">Unable to verify access</h1>
+        <p class="mt-4 text-slate-600">Your school access could not be verified. Please try again.</p>
+        <button type="button" data-school-access-retry class="mt-8 rounded-full bg-slate-900 px-5 py-3 text-sm font-semibold text-white">Try again</button>
+      </section>
+    </main>
+  `;
+  root.querySelector('[data-school-access-retry]')?.addEventListener('click', () => window.location.reload());
+}
+
+async function ensureSchoolAccessIsActive(navigationId = routeGeneration, section = 'overview') {
   const schoolId = localStorage.getItem('globyedu_schoolId');
   const token = getAccessToken();
   const role = getUserRole();
+  const normalizedSection = normalizeSchoolSection(section);
 
-  if (!schoolId || !token || !role || getPlatformAdminFlag()) return false;
-  if (!['school_authority', 'teacher', 'student'].includes(role)) return false;
+  if (!role || getPlatformAdminFlag()) return null;
+  if (!['school_authority', 'teacher', 'student'].includes(role)) return null;
+  if (!schoolId || !token) return { blocked: true };
 
+  renderSchoolAccessCheckingPage();
   try {
-    const result = await fetchSchoolDetails(token, schoolId);
-    const school = result.ok && result.data?.status === 'ok' ? result.data.school || {} : {};
-    const schoolStatus = String(school.schoolStatus || school.status || 'active').trim().toLowerCase();
-    const subscriptionStatus = String(school.subscriptionStatus || '').trim().toLowerCase();
-    if (['suspended', 'inactive', 'blocked', 'disabled'].includes(schoolStatus) || ['expired', 'suspended', 'inactive', 'blocked', 'disabled'].includes(subscriptionStatus)) {
-      renderSuspendedSchoolPage({ code: subscriptionStatus === 'expired' ? 'SUBSCRIPTION_EXPIRED' : 'SCHOOL_SUSPENDED' });
-      return true;
+    const result = normalizedSection === 'academic'
+      ? await fetchAcademicDashboardData(token, schoolId)
+      : normalizedSection === 'overview'
+        ? await fetchSchoolSummary(token, schoolId)
+        : normalizedSection === 'admissions'
+          ? await fetchAdmissions(token, schoolId)
+      : await fetchSchoolDetails(token, schoolId);
+    if (navigationId !== routeGeneration) return { stale: true };
+    if (!result.ok || result.data?.status !== 'ok' || (
+      normalizedSection !== 'overview' &&
+      normalizedSection !== 'admissions' &&
+      !result.data.school
+    )) {
+      const restrictionMessage = String(result.data?.message || result.data?.error || '');
+      const restrictionCode = String(result.data?.code || '');
+      const suspensionCode = restrictionCode === 'SUBSCRIPTION_EXPIRED' || /expired/i.test(restrictionMessage)
+        ? 'SUBSCRIPTION_EXPIRED'
+        : restrictionCode === 'ACCOUNT_SUSPENDED' || restrictionCode === 'SCHOOL_SUSPENDED' || /suspended|blocked|inactive/i.test(restrictionMessage)
+          ? 'SCHOOL_SUSPENDED'
+          : '';
+      return {
+        blocked: true,
+        ...(suspensionCode ? { suspension: { code: suspensionCode } } : {}),
+      };
     }
-    return false;
-  } catch (error) {
-    return false;
+
+    if (normalizedSection !== 'overview' && normalizedSection !== 'admissions') {
+      const school = result.data.school || {};
+      const schoolStatus = String(school.schoolStatus || school.status || 'active').trim().toLowerCase();
+      const subscriptionStatus = String(school.subscriptionStatus || '').trim().toLowerCase();
+      if (['suspended', 'inactive', 'blocked', 'disabled'].includes(schoolStatus) || ['expired', 'suspended', 'inactive', 'blocked', 'disabled'].includes(subscriptionStatus)) {
+        return {
+          blocked: true,
+          suspension: { code: subscriptionStatus === 'expired' ? 'SUBSCRIPTION_EXPIRED' : 'SCHOOL_SUSPENDED' },
+        };
+      }
+    }
+    if (
+      localStorage.getItem('globyedu_schoolId') !== schoolId ||
+      getAccessToken() !== token ||
+      getUserRole() !== role
+    ) {
+      return { blocked: true };
+    }
+    return {
+      schoolResult: result,
+      admissionsResult: normalizedSection === 'admissions' ? result : null,
+      schoolId,
+      token,
+      role,
+      navigationId,
+    };
+  } catch {
+    return { blocked: true };
   }
 }
 
@@ -763,7 +894,7 @@ async function renderCheckoutPage(planSlug = '', billingPeriod = 'monthly', refe
       <label class="text-sm text-slate-700">Plan<select id="checkout-plan" class="mt-2 w-full rounded-2xl border border-slate-200 px-4 py-3">${plans.map((entry) => `<option value="${entry.slug}" ${entry.slug === plan.slug ? 'selected' : ''}>${entry.name}</option>`).join('')}</select></label>
       <label class="text-sm text-slate-700">Billing period<select id="checkout-period" class="mt-2 w-full rounded-2xl border border-slate-200 px-4 py-3"><option value="monthly" ${billingPeriod === 'monthly' ? 'selected' : ''}>Monthly</option><option value="yearly" ${billingPeriod === 'yearly' ? 'selected' : ''}>Yearly</option></select></label>
     </div>
-    <dl class="mt-8 grid gap-3 border-y border-slate-200 py-6 text-sm sm:grid-cols-2"><div><dt class="text-slate-500">School</dt><dd class="font-semibold text-slate-900">${localStorage.getItem('globyedu_schoolName') || localStorage.getItem('globyedu_schoolId') || ''}</dd></div><div><dt class="text-slate-500">Student limit</dt><dd class="font-semibold text-slate-900">${Number(plan.studentLimit).toLocaleString()}</dd></div><div><dt class="text-slate-500">Amount</dt><dd id="checkout-amount" class="font-semibold text-slate-900">${plan.currency} ${Number(billingPeriod === 'yearly' ? plan.yearlyAmount : plan.monthlyAmount).toLocaleString()}</dd></div><div><dt class="text-slate-500">Payment provider</dt><dd class="font-semibold text-slate-900">Paystack</dd></div></dl>
+    <dl class="mt-8 grid gap-3 border-y border-slate-200 py-6 text-sm sm:grid-cols-2"><div><dt class="text-slate-500">School</dt><dd class="font-semibold text-slate-900">${escapeHtml(localStorage.getItem('globyedu_schoolName') || localStorage.getItem('globyedu_schoolId') || '')}</dd></div><div><dt class="text-slate-500">Student limit</dt><dd class="font-semibold text-slate-900">${Number(plan.studentLimit).toLocaleString()}</dd></div><div><dt class="text-slate-500">Amount</dt><dd id="checkout-amount" class="font-semibold text-slate-900">${plan.currency} ${Number(billingPeriod === 'yearly' ? plan.yearlyAmount : plan.monthlyAmount).toLocaleString()}</dd></div><div><dt class="text-slate-500">Payment provider</dt><dd class="font-semibold text-slate-900">Paystack</dd></div></dl>
     <p class="text-sm leading-6 text-slate-600">Review the <a class="font-semibold text-sky-700" href="#/legal/payments">Payment & Refund Policy</a>, <a class="font-semibold text-sky-700" href="#/legal/terms">Terms of Service</a>, and <a class="font-semibold text-sky-700" href="#/legal/privacy">Privacy Policy</a>.</p>
     <label class="mt-6 flex items-start gap-3 text-sm text-slate-700"><input id="checkout-terms" type="checkbox" class="mt-1" /> <span>I have reviewed and accept the linked policies.</span></label>
     <div id="checkout-message" class="mt-4 min-h-6 text-sm" role="status" aria-live="polite"></div><button id="checkout-submit" class="mt-6 rounded-full bg-sky-600 px-6 py-3 text-sm font-semibold text-white">Continue to Paystack</button>
@@ -1351,7 +1482,16 @@ function renderLoginPage() {
   attachLoginHandlers();
 }
 
-function renderPlatformAdminPage() {
+async function renderPlatformAdminPage(navigationId = routeGeneration) {
+  let platformAdminModule;
+  try {
+    platformAdminModule = await loadPlatformAdminModule();
+  } catch {
+    renderLazyModuleFailure(navigationId);
+    return;
+  }
+  if (navigationId !== routeGeneration) return;
+  const { PlatformAdminPage } = platformAdminModule;
   root.innerHTML = `${Nav()}${PlatformAdminPage()}${Footer()}`;
   attachPlatformAdminHandlers();
 }
@@ -1609,12 +1749,9 @@ function getAuthenticatedModuleContent(section, role, userName) {
           <p class="mt-3 text-slate-600">Review your classes, assignments, results, and messages in the dedicated student workspace.</p>
         </div>
         <div class="rounded-4xl border border-slate-200 bg-slate-50 p-6 shadow-sm">
-          <div class="flex items-center justify-between gap-3">
-            <div>
-              <p class="text-sm uppercase tracking-[0.3em] text-slate-500">Account & Login</p>
-              <h3 class="mt-2 text-xl font-semibold text-slate-900">Google sign-in and secure account access</h3>
-            </div>
-            <button type="button" id="student-connect-google" class="rounded-full border border-slate-200 bg-white px-4 py-2 text-sm font-semibold text-slate-700">Connect Google</button>
+          <div>
+            <p class="text-sm uppercase tracking-[0.3em] text-slate-500">Account & Login</p>
+            <h3 class="mt-2 text-xl font-semibold text-slate-900">Secure account access</h3>
           </div>
           <div class="mt-4 grid gap-4 md:grid-cols-2">
             <div class="rounded-2xl border border-slate-200 bg-white p-4">
@@ -1867,6 +2004,15 @@ function renderVerifyEmailPage(status = 'pending', message = 'Verifying your ema
 }
 
 async function renderAdminPage(section = 'overview', navigationId = routeGeneration, days = 365) {
+  let adminModule;
+  try {
+    adminModule = await loadAdminModule();
+  } catch {
+    renderLazyModuleFailure(navigationId);
+    return;
+  }
+  if (navigationId !== routeGeneration) return;
+  const { AdminPage, attachAdminSectionHandlers, attachWebsiteCMSHandlers } = adminModule;
   const userFullName = localStorage.getItem('globyedu_userFullName') || 'Benjamin';
   let summary = {};
   let schools = [];
@@ -1876,29 +2022,40 @@ async function renderAdminPage(section = 'overview', navigationId = routeGenerat
   const token = getAccessToken();
 
   if (token) {
-    const [summaryResult, schoolListResult, pricingResult, auditResult, maintenanceResult] = await Promise.all([
-      fetchAdminDashboardSummary(token, days),
-      section === 'archived-schools' ? fetchArchivedAdminSchools(token) : fetchAdminSchoolList(token),
-      fetchAdminPricing(),
-      fetchPlatformAuditLogs(token, { limit: section === 'audit-logs' ? 100 : 4 }),
-      fetchMaintenanceMode(),
+    const needsSummary = ['overview', 'schools', 'users', 'subscriptions', 'payments', 'pricing', 'analytics', 'reports', 'settings', 'backups', 'security', 'system-settings'].includes(section);
+    const needsSchoolList = ['overview', 'schools', 'users'].includes(section);
+    const needsArchivedSchools = section === 'archived-schools';
+    const needsPricing = ['pricing', 'payments', 'subscriptions', 'features'].includes(section);
+    const needsAuditLogs = ['overview', 'audit-logs'].includes(section);
+    const needsMaintenance = ['overview', 'settings', 'security', 'system-settings'].includes(section);
+
+    const [summaryResult, schoolListResult, archivedSchoolListResult, pricingResult, auditResult, maintenanceResult] = await Promise.all([
+      needsSummary ? fetchAdminDashboardSummary(token, days) : Promise.resolve(null),
+      needsSchoolList ? fetchAdminSchoolList(token) : Promise.resolve(null),
+      needsArchivedSchools ? fetchArchivedAdminSchools(token) : Promise.resolve(null),
+      needsPricing ? fetchAdminPricing() : Promise.resolve(null),
+      needsAuditLogs ? fetchPlatformAuditLogs(token, { limit: section === 'audit-logs' ? 100 : 4 }) : Promise.resolve(null),
+      needsMaintenance ? fetchMaintenanceMode() : Promise.resolve(null),
     ]);
 
-    if (summaryResult.ok && summaryResult.data?.status === 'ok') {
+    if (summaryResult?.ok && summaryResult.data?.status === 'ok') {
       summary = summaryResult.data.summary || {};
     }
-    if (schoolListResult.ok && schoolListResult.data?.status === 'ok') {
-      schools = schoolListResult.data.schools || [];
-      if (section !== 'archived-schools') localStorage.setItem('globyedu_schoolDirectory', JSON.stringify(schools));
-    } else if (section !== 'archived-schools') {
-      localStorage.removeItem('globyedu_schoolDirectory');
+    const activeSchoolListResult = archivedSchoolListResult || schoolListResult;
+    if (needsSchoolList || needsArchivedSchools) {
+      if (activeSchoolListResult?.ok && activeSchoolListResult.data?.status === 'ok') {
+        schools = activeSchoolListResult.data.schools || [];
+        if (!needsArchivedSchools) localStorage.setItem('globyedu_schoolDirectory', JSON.stringify(schools));
+      } else if (!needsArchivedSchools) {
+        localStorage.removeItem('globyedu_schoolDirectory');
+      }
     }
-    if (pricingResult.ok && pricingResult.data?.status === 'ok') pricingPlans = pricingResult.data.pricingPlans || [];
-    if (auditResult.ok && auditResult.data?.status === 'ok') {
+    if (pricingResult?.ok && pricingResult.data?.status === 'ok') pricingPlans = pricingResult.data.pricingPlans || [];
+    if (auditResult?.ok && auditResult.data?.status === 'ok') {
       auditLogs = auditResult.data.auditLogs || [];
       summary.latestActivity = auditLogs.slice(0, 4);
     }
-    if (maintenanceResult.ok && maintenanceResult.data?.status === 'ok') {
+    if (maintenanceResult?.ok && maintenanceResult.data?.status === 'ok') {
       maintenanceMode = maintenanceResult.data.maintenanceMode === true;
     }
   }
@@ -1916,7 +2073,7 @@ function renderRegisterSuccess() {
   const schoolName = localStorage.getItem('globyedu_schoolName') || 'your school';
   const trialEnds = localStorage.getItem('globyedu_trialEnds');
   const schoolId = localStorage.getItem('globyedu_schoolId') || '---';
-  root.innerHTML = `${Nav()}<main class="max-w-3xl mx-auto px-6 py-20 text-center"><div class="rounded-4xl border border-slate-200 bg-white p-10 shadow-xl"><p class="text-sm uppercase tracking-[0.3em] text-sky-600">Trial activated</p><h1 class="mt-6 text-4xl font-semibold text-slate-900">Welcome to GlobyEdu OS</h1><p class="mt-4 text-slate-600">Your school account for <strong>${schoolName}</strong> is active and includes a 3-day free trial.</p><p class="mt-4 text-slate-500">Your School ID has been created automatically. Save this ID to sign in later.</p><div class="mt-8 rounded-4xl border border-slate-200 bg-slate-50 p-6 text-left text-slate-700 shadow-sm"><p class="text-sm uppercase tracking-[0.3em] text-slate-500">School ID</p><div class="mt-3 flex flex-col gap-3 sm:flex-row sm:items-center"><code id="school-id-value" class="w-full break-all rounded-3xl border border-slate-200 bg-white px-4 py-3 text-left text-sm font-semibold text-slate-900">${schoolId}</code><button id="copy-school-id" class="inline-flex shrink-0 items-center justify-center rounded-full bg-sky-600 px-5 py-3 text-sm font-semibold text-white transition hover:bg-sky-700">Copy ID</button></div></div><div class="mt-8 flex flex-col gap-4 sm:flex-row sm:justify-center"><a href="#/login" class="inline-flex items-center justify-center rounded-full bg-sky-600 px-6 py-3 text-sm font-semibold text-white transition hover:bg-sky-700">Go to Login</a><a href="#/" class="inline-flex items-center justify-center rounded-full border border-slate-200 bg-white px-6 py-3 text-sm font-semibold text-slate-900 transition hover:bg-slate-50">Return to homepage</a></div></div></main>${Footer()}`;
+  root.innerHTML = `${Nav()}<main class="max-w-3xl mx-auto px-6 py-20 text-center"><div class="rounded-4xl border border-slate-200 bg-white p-10 shadow-xl"><p class="text-sm uppercase tracking-[0.3em] text-sky-600">Trial activated</p><h1 class="mt-6 text-4xl font-semibold text-slate-900">Welcome to GlobyEdu OS</h1><p class="mt-4 text-slate-600">Your school account for <strong>${escapeHtml(schoolName)}</strong> is active and includes a 3-day free trial.</p><p class="mt-4 text-slate-500">Your School ID has been created automatically. Save this ID to sign in later.</p><div class="mt-8 rounded-4xl border border-slate-200 bg-slate-50 p-6 text-left text-slate-700 shadow-sm"><p class="text-sm uppercase tracking-[0.3em] text-slate-500">School ID</p><div class="mt-3 flex flex-col gap-3 sm:flex-row sm:items-center"><code id="school-id-value" class="w-full break-all rounded-3xl border border-slate-200 bg-white px-4 py-3 text-left text-sm font-semibold text-slate-900">${escapeHtml(schoolId)}</code><button id="copy-school-id" class="inline-flex shrink-0 items-center justify-center rounded-full bg-sky-600 px-5 py-3 text-sm font-semibold text-white transition hover:bg-sky-700">Copy ID</button></div></div><div class="mt-8 flex flex-col gap-4 sm:flex-row sm:justify-center"><a href="#/login" class="inline-flex items-center justify-center rounded-full bg-sky-600 px-6 py-3 text-sm font-semibold text-white transition hover:bg-sky-700">Go to Login</a><a href="#/" class="inline-flex items-center justify-center rounded-full border border-slate-200 bg-white px-6 py-3 text-sm font-semibold text-slate-900 transition hover:bg-slate-50">Return to homepage</a></div></div></main>${Footer()}`;
   attachRegisterSuccessHandlers();
 }
 
@@ -1936,7 +2093,7 @@ function attachRegisterSuccessHandlers() {
   });
 }
 
-async function renderRolePage(role = 'super_admin', section = 'overview', navigationId = routeGeneration) {
+async function renderRolePage(role = 'super_admin', section = 'overview', navigationId = routeGeneration, validatedSchoolContext = null) {
   const userName = localStorage.getItem('globyedu_userFullName') || 'User';
   const schoolName = localStorage.getItem('globyedu_schoolName') || 'School';
   const schoolId = localStorage.getItem('globyedu_schoolId') || '';
@@ -1965,8 +2122,13 @@ async function renderRolePage(role = 'super_admin', section = 'overview', naviga
     attendanceViewAcademicYear: sessionStorage.getItem(`globyedu_attendance_view_year:${schoolId}`) || 'all',
   };
   const token = getAccessToken();
+  if (validatedSchoolContext && !matchesValidatedSchoolContext(validatedSchoolContext, schoolId, token, role, navigationId)) {
+    return;
+  }
   if (token && schoolId) {
-    const result = await fetchSchoolDetails(token, schoolId);
+    const result = validatedSchoolContext
+      ? validatedSchoolContext.schoolResult
+      : await fetchSchoolDetails(token, schoolId);
     if (navigationId !== routeGeneration) return;
     if (result.ok && result.data?.status === 'ok') {
       const school = result.data.school || {};
@@ -2033,8 +2195,20 @@ async function renderRolePage(role = 'super_admin', section = 'overview', naviga
     }
   }
 
+  if (
+    navigationId !== routeGeneration ||
+    (validatedSchoolContext && !matchesValidatedSchoolContext(validatedSchoolContext, schoolId, token, role, navigationId))
+  ) return;
+
+  let schoolDashboardModule;
+  try {
+    schoolDashboardModule = await loadSchoolDashboardModule();
+  } catch {
+    renderLazyModuleFailure(navigationId);
+    return;
+  }
   if (navigationId !== routeGeneration) return;
-  
+  const { SchoolAuthorityDashboard, TeacherDashboard, StudentDashboard } = schoolDashboardModule;
   if (role === 'teacher') {
     teacherData = {
       teacherName: userName,
@@ -2122,7 +2296,7 @@ function normalizeSchoolSection(section = 'overview') {
   return 'overview';
 }
 
-async function renderSchoolDashboardPage(section = 'overview', navigationId = routeGeneration) {
+async function renderSchoolDashboardPage(section = 'overview', navigationId = routeGeneration, validatedSchoolContext = null) {
   const schoolId = localStorage.getItem('globyedu_schoolId') || '';
   const schoolName = localStorage.getItem('globyedu_schoolName') || 'School';
   const role = getUserRole() || 'school_authority';
@@ -2173,9 +2347,30 @@ async function renderSchoolDashboardPage(section = 'overview', navigationId = ro
   };
 
   const token = getAccessToken();
+  if (validatedSchoolContext && !matchesValidatedSchoolContext(validatedSchoolContext, schoolId, token, role, navigationId)) {
+    return;
+  }
   if (schoolId && token) {
+    const isAcademicSection = normalizedSection === 'academic';
+    const isOverviewSection = normalizedSection === 'overview';
+    const isAdmissionsSection = normalizedSection === 'admissions';
     const [schoolResult, activityResult, calendarResult] = await Promise.all([
-      fetchSchoolDetails(token, schoolId),
+      validatedSchoolContext
+        ? isAdmissionsSection
+          ? Promise.resolve({
+              ok: true,
+              status: 200,
+              data: {
+                status: 'ok',
+                school: { schoolId, name: schoolName, status: 'active', schoolStatus: 'active' },
+              },
+            })
+          : Promise.resolve(validatedSchoolContext.schoolResult)
+        : isAcademicSection
+          ? fetchAcademicDashboardData(token, schoolId)
+          : isOverviewSection
+            ? fetchSchoolSummary(token, schoolId)
+          : fetchSchoolDetails(token, schoolId),
       normalizedSection === 'activity' ? fetchSchoolActivity(token, schoolId) : Promise.resolve(null),
       ['calendar', 'attendance'].includes(normalizedSection) ? fetchSchoolCalendar(token, schoolId) : Promise.resolve(null),
     ]);
@@ -2190,7 +2385,14 @@ async function renderSchoolDashboardPage(section = 'overview', navigationId = ro
     }
 
     if (schoolResult.ok && schoolResult.data?.status === 'ok') {
-      const school = schoolResult.data.school || {};
+      const school = isOverviewSection
+        ? {
+            schoolId,
+            name: schoolName,
+            status: 'active',
+            schoolStatus: 'active',
+          }
+        : schoolResult.data.school || {};
       summary = schoolResult.data.summary || summary;
       if (['overview', 'profile'].includes(normalizedSection)) {
         await refreshStoredSchoolAssets(school, token);
@@ -2213,7 +2415,9 @@ async function renderSchoolDashboardPage(section = 'overview', navigationId = ro
       let admissions = [];
 
       if (normalizedSection === 'admissions') {
-        const admissionResult = await fetchAdmissions(token, schoolId);
+        const admissionResult = isAdmissionsSection && validatedSchoolContext?.admissionsResult
+          ? validatedSchoolContext.admissionsResult
+          : await fetchAdmissions(token, schoolId);
         if (!admissionResult.ok || admissionResult.data?.status !== 'ok') {
           schoolDataLoadError = admissionResult.data?.message || `Unable to load admission applications (HTTP ${admissionResult.status || 'network error'}).`;
         } else {
@@ -2221,20 +2425,8 @@ async function renderSchoolDashboardPage(section = 'overview', navigationId = ro
           await refreshStoredProfilePhotos(admissions, token);
         }
       }
-      if (normalizedSection === 'academic') {
-        const academicEntityTypes = ['academic-years', 'terms', 'semesters', 'departments', 'streams', 'subjects', 'classes'];
-        const academicEntityResults = await Promise.all(academicEntityTypes.map((entityType) => fetchSchoolEntities(token, schoolId, entityType, { pageSize: 100 })));
-        const failedEntityResult = academicEntityResults.find((result) => !result.ok || result.data?.status !== 'ok');
-        if (failedEntityResult && !schoolDataLoadError) {
-          schoolDataLoadError = failedEntityResult.data?.message || `Unable to load all academic records (HTTP ${failedEntityResult.status || 'network error'}).`;
-        }
-        academicRecords = academicEntityResults.flatMap((result, index) => {
-          if (!result.ok || result.data?.status !== 'ok') return [];
-          return (Array.isArray(result.data.items) ? result.data.items : []).map((item) => ({
-            ...item,
-            recordType: academicEntityTypes[index],
-          }));
-        });
+      if (isAcademicSection && !Array.isArray(school.academicRecords)) {
+        schoolDataLoadError = 'Unable to load academic records because the server response was incomplete.';
       }
 
       sectionData = {
@@ -2286,15 +2478,27 @@ async function renderSchoolDashboardPage(section = 'overview', navigationId = ro
       };
     } else {
       schoolDataLoadError = schoolResult.data?.message
-        || `Unable to load school details (HTTP ${schoolResult.status || 'network error'}).`;
+        || `Unable to load ${isAcademicSection ? 'academic data' : 'school details'} (HTTP ${schoolResult.status || 'network error'}).`;
     }
   }
 
-  if (navigationId !== routeGeneration) return;
+  if (
+    navigationId !== routeGeneration ||
+    (validatedSchoolContext && !matchesValidatedSchoolContext(validatedSchoolContext, schoolId, token, role, navigationId))
+  ) return;
   sectionData.schoolDataLoadError = schoolDataLoadError;
   currentSchoolStudents = sectionData.students || [];
   currentSchoolTeachers = sectionData.teachers || [];
 
+  let schoolDashboardModule;
+  try {
+    schoolDashboardModule = await loadSchoolDashboardModule();
+  } catch {
+    renderLazyModuleFailure(navigationId);
+    return;
+  }
+  if (navigationId !== routeGeneration) return;
+  const { SchoolDashboardPage } = schoolDashboardModule;
   const dashboardContent = SchoolDashboardPage(summary, normalizedSection, sectionData);
   renderAuthenticatedAppShell(normalizedSection, role, dashboardContent);
 
@@ -2318,6 +2522,7 @@ document.addEventListener('globyedu-toggle-theme', () => {
 });
 
 async function loadSchoolSummary() {
+  const navigationId = routeGeneration;
   const schoolId = localStorage.getItem('globyedu_schoolId');
   const token = getAccessToken();
   if (!schoolId || !token) {
@@ -2326,8 +2531,19 @@ async function loadSchoolSummary() {
   }
 
   const summaryResult = await fetchSchoolSummary(token, schoolId);
+  if (navigationId !== routeGeneration) return;
   if (summaryResult.ok && summaryResult.data?.status === 'ok') {
     const summary = summaryResult.data.summary || {};
+    let schoolDashboardModule;
+    try {
+      schoolDashboardModule = await loadSchoolDashboardModule();
+    } catch {
+      renderLazyModuleFailure(navigationId);
+      return;
+    }
+    if (navigationId !== routeGeneration) return;
+    if (!schoolDashboardModule) return;
+    const { SchoolDashboardPage } = schoolDashboardModule;
     renderAuthenticatedAppShell('overview', getUserRole() || 'school_authority', `${SchoolDashboardPage(summary)}`);
     attachSchoolHandlers();
     const dashboardId = document.getElementById('school-dashboard-id');
@@ -6719,6 +6935,43 @@ function initializeTeacherWorkspaceHandlers(teacherData = {}) {
     });
   });
 
+  const connectGoogleButton = document.getElementById('teacher-connect-google');
+  const connectGoogleStatus = document.getElementById('teacher-connect-google-status');
+  if (connectGoogleButton && connectGoogleButton.dataset.googleLinkBound !== 'true') {
+    connectGoogleButton.dataset.googleLinkBound = 'true';
+    connectGoogleButton.addEventListener('click', async () => {
+      const accessToken = getAccessToken();
+      if (!accessToken) {
+        if (connectGoogleStatus) connectGoogleStatus.textContent = 'Sign in to your teacher account before connecting Google.';
+        return;
+      }
+
+      connectGoogleButton.disabled = true;
+      if (connectGoogleStatus) connectGoogleStatus.textContent = 'Connecting Google to your existing teacher account...';
+      try {
+        if (!isFirebaseConfigured()) throw new Error('Google sign-in is not configured for this application.');
+        const credential = await firebaseLinkGoogleToCurrentUser();
+        const idToken = await credential.user.getIdToken(true);
+        const response = await linkFirebaseIdentity(idToken, accessToken);
+        if (!response.ok || response.data?.status !== 'ok') {
+          throw new Error(response.data?.message || 'Unable to connect Google to this teacher account.');
+        }
+        connectGoogleButton.textContent = 'Google connected';
+        if (connectGoogleStatus) connectGoogleStatus.textContent = 'Google is connected to your existing school teacher account.';
+      } catch (error) {
+        const cancelled = ['auth/popup-closed-by-user', 'auth/cancelled-popup-request'].includes(error?.code);
+        if (connectGoogleStatus) {
+          connectGoogleStatus.textContent = cancelled
+            ? 'Google connection was cancelled.'
+            : error.message || 'Unable to connect Google to this teacher account.';
+        }
+        console.error('Teacher Google account linking failed:', error);
+      } finally {
+        connectGoogleButton.disabled = connectGoogleButton.textContent === 'Google connected';
+      }
+    });
+  }
+
   const profilePhotoInput = document.getElementById('teacher-profile-photo');
   const profilePhotoPreview = document.getElementById('teacher-profile-photo-preview');
   const profilePhotoStatus = document.getElementById('teacher-profile-photo-status');
@@ -7074,6 +7327,7 @@ function requireAuth() {
 function clearAuthenticationState() {
   if (accessTokenRefreshTimer) window.clearTimeout(accessTokenRefreshTimer);
   accessTokenRefreshTimer = null;
+  document.dispatchEvent(new CustomEvent('globyedu-clear-protected-dashboard-cache'));
   localStorage.removeItem('globyedu_accessToken');
   localStorage.removeItem('globyedu_userRole');
   localStorage.removeItem('globyedu_platformAdmin');
@@ -7147,7 +7401,7 @@ function attachPlatformAdminHandlers() {
     try {
       const response = await platformAdminLogin(email, password);
       if (!response.ok || response.data?.status !== 'ok') {
-        messageSlot.innerHTML = `<div class="rounded-3xl border border-rose-100 bg-rose-50 p-4 text-rose-800">${response.data?.message || 'Unable to sign in. Please check your details.'}</div>`;
+        messageSlot.innerHTML = `<div class="rounded-3xl border border-rose-100 bg-rose-50 p-4 text-rose-800">${escapeHtml(response.data?.message || 'Unable to sign in. Please check your details.')}</div>`;
       } else {
         localStorage.removeItem('globyedu_schoolDirectory');
         localStorage.setItem('globyedu_accessToken', response.data.accessToken || response.data.token || '');
@@ -7214,7 +7468,7 @@ function attachLoginHandlers() {
         <p class="mt-2">Your account has been suspended. Please contact your school administrator.</p>
       </div>`;
     }
-    return `<div class="rounded-3xl border border-rose-100 bg-rose-50 p-4 text-rose-800">${data?.message || fallbackMessage}</div>`;
+    return `<div class="rounded-3xl border border-rose-100 bg-rose-50 p-4 text-rose-800">${escapeHtml(data?.message || fallbackMessage)}</div>`;
   }
 
   if (!form) return;
@@ -7232,7 +7486,7 @@ function attachLoginHandlers() {
     },
     school_authority: {
       title: 'School Authority',
-      description: 'Use your School ID, School Email, and Password to access administrative tools.',
+      description: 'Use your School ID and school email with a password or Google to access administrative tools.',
       badge: 'School authority',
       identifierLabel: 'School Email',
       identifierPlaceholder: 'head@school.edu',
@@ -7241,12 +7495,12 @@ function attachLoginHandlers() {
     },
     teacher: {
       title: 'Teacher',
-      description: 'Use your School ID, email address, and Password to manage classes and learners.',
+      description: 'Use your School ID and school email with a password or Google to manage classes and learners.',
       badge: 'Teacher',
       identifierLabel: 'Email address',
       identifierPlaceholder: 'teacher@school.edu',
       showSchoolId: true,
-      googleEnabled: false,
+      googleEnabled: true,
     },
     student: {
       title: 'Student',
@@ -7255,7 +7509,7 @@ function attachLoginHandlers() {
       identifierLabel: 'Student ID',
       identifierPlaceholder: 'STU001',
       showSchoolId: true,
-      googleEnabled: true,
+      googleEnabled: false,
     },
   };
 
@@ -7293,9 +7547,10 @@ function attachLoginHandlers() {
     });
 
     if (googleButton) {
-      googleButton.classList.toggle('opacity-50', !config.googleEnabled);
+      googleButton.classList.toggle('inline-flex', config.googleEnabled);
+      googleButton.classList.toggle('hidden', !config.googleEnabled);
       googleButton.disabled = !config.googleEnabled;
-      googleButton.textContent = config.googleEnabled ? 'Google Sign In' : 'Google unavailable';
+      googleButton.textContent = 'Google Sign In';
     }
 
   }
@@ -7454,7 +7709,7 @@ function attachLoginHandlers() {
       if (firebaseTeacherSignedIn) {
         await firebaseSignOutUser();
       }
-      messageSlot.innerHTML = `<div class="rounded-3xl border border-rose-100 bg-rose-50 p-4 text-rose-800">${error.message || 'Unable to sign in. Try again later.'}</div>`;
+      messageSlot.innerHTML = `<div class="rounded-3xl border border-rose-100 bg-rose-50 p-4 text-rose-800">${escapeHtml(error.message || 'Unable to sign in. Try again later.')}</div>`;
     }
 
     if (submitButton) submitButton.disabled = false;
@@ -7463,8 +7718,8 @@ function attachLoginHandlers() {
   if (googleButton) {
     googleButton.addEventListener('click', async () => {
       const role = loginRoleInput.value;
-      if (!['school_authority', 'teacher', 'student'].includes(role)) {
-        messageSlot.innerHTML = `<div class="rounded-3xl border border-amber-100 bg-amber-50 p-4 text-amber-800">Google sign-in is available for school, teacher, and student accounts.</div>`;
+      if (!['school_authority', 'teacher'].includes(role)) {
+        messageSlot.innerHTML = `<div class="rounded-3xl border border-amber-100 bg-amber-50 p-4 text-amber-800">Google sign-in is available for School Authority and Teacher accounts. Student and Super Admin access uses existing sign-in methods.</div>`;
         return;
       }
 
@@ -7480,7 +7735,8 @@ function attachLoginHandlers() {
         messageSlot.innerHTML = `<div class="rounded-3xl border border-rose-100 bg-rose-50 p-4 text-rose-800">Firebase is not configured. Use email and password sign in.</div>`;
         return;
       }
-      messageSlot.innerHTML = '<div class="rounded-3xl border border-sky-200 bg-sky-50 p-4 text-sky-700">Redirecting to Google sign in...</div>';
+      googleButton.disabled = true;
+      messageSlot.innerHTML = '<div class="rounded-3xl border border-sky-200 bg-sky-50 p-4 text-sky-700">Opening Google sign in...</div>';
 
       try {
         const credential = await firebaseSignInWithGoogle();
@@ -7488,16 +7744,39 @@ function attachLoginHandlers() {
           throw new Error('Google sign-in did not return a valid user.');
         }
 
+        if (usernameInput && !usernameInput.value.trim()) {
+          usernameInput.value = String(credential.user.email || '').trim();
+        }
         const idToken = await credential.user.getIdToken();
         const response = await apiFirebaseLogin(idToken, resolvedSchoolId, false, { identifier: usernameInput?.value.trim(), loginType: role });
 
         if (!response.ok || response.data?.status !== 'ok') {
-          messageSlot.innerHTML = `<div class="rounded-3xl border border-rose-100 bg-rose-50 p-4 text-rose-800">${response.data?.message || 'Unable to sign in with Google.'}</div>`;
+          try {
+            await firebaseSignOutUser();
+          } catch (signOutError) {
+            console.error('Unable to clear the rejected Google sign-in state.', signOutError);
+          }
+          messageSlot.innerHTML = `<div class="rounded-3xl border border-rose-100 bg-rose-50 p-4 text-rose-800">${escapeHtml(response.data?.message || 'Unable to sign in with Google.')}</div>`;
           return;
         }
 
-        const sessionRole = Array.isArray(response.data.user?.roles) ? response.data.user.roles[0] : 'school_authority';
-        const roleFromResponse = sessionRole === 'school_head' ? 'school_authority' : sessionRole;
+        const accountRoles = Array.isArray(response.data.user?.roles)
+          ? response.data.user.roles.map((accountRole) => String(accountRole).trim().toLowerCase())
+          : [];
+        const roleAuthorized = role === 'school_authority'
+          ? accountRoles.some((accountRole) => ['school_authority', 'school_head'].includes(accountRole))
+          : role === 'teacher' && accountRoles.includes('teacher');
+        if (!roleAuthorized) {
+          try {
+            await firebaseSignOutUser();
+          } catch (signOutError) {
+            console.error('Unable to clear the unauthorized Google sign-in state.', signOutError);
+          }
+          messageSlot.innerHTML = `<div class="rounded-3xl border border-rose-100 bg-rose-50 p-4 text-rose-800">This Google account is not authorized for the selected role.</div>`;
+          return;
+        }
+
+        const roleFromResponse = role;
         localStorage.setItem('globyedu_accessToken', response.data.accessToken || '');
         localStorage.setItem('globyedu_userRole', roleFromResponse);
         localStorage.setItem('globyedu_platformAdmin', role === 'platform_admin' ? 'true' : 'false');
@@ -7512,27 +7791,24 @@ function attachLoginHandlers() {
         markActiveSession();
         location.hash = getDashboardPathForRole(roleFromResponse, roleFromResponse === 'platform_admin');
       } catch (error) {
-        messageSlot.innerHTML = `<div class="rounded-3xl border border-rose-100 bg-rose-50 p-4 text-rose-800">Unable to sign in with Google. Try again later.</div>`;
+        try {
+          await firebaseSignOutUser();
+        } catch (signOutError) {
+          console.error('Unable to clear the failed Google sign-in state.', signOutError);
+        }
+        const errorMessage = ['auth/popup-closed-by-user', 'auth/cancelled-popup-request'].includes(error?.code)
+          ? 'Google sign-in was cancelled.'
+          : error?.code === 'auth/network-request-failed' || error?.name === 'TypeError'
+            ? 'A network error interrupted Google sign-in. Check your connection and try again.'
+            : ['auth/account-exists-with-different-credential', 'auth/email-already-in-use'].includes(error?.code)
+              ? role === 'teacher'
+                ? 'Sign in with your teacher password, then connect Google from your Teacher Profile before using Google Sign In.'
+                : 'This email already uses another sign-in method. Sign in with that method or contact your school administrator.'
+              : 'Unable to sign in with Google. Try again later.';
+        messageSlot.innerHTML = `<div class="rounded-3xl border border-rose-100 bg-rose-50 p-4 text-rose-800">${escapeHtml(errorMessage)}</div>`;
         console.error('Google sign-in failed:', error);
-      }
-    });
-  }
-
-  const connectGoogleButton = document.getElementById('student-connect-google');
-  if (connectGoogleButton) {
-    connectGoogleButton.addEventListener('click', async () => {
-      const accessToken = getAccessToken();
-      if (!accessToken || !isFirebaseConfigured()) {
-        alert('Firebase is not configured for Google account linking.');
-        return;
-      }
-      try {
-        const credential = await firebaseLinkGoogle();
-        const idToken = await credential.user.getIdToken();
-        const response = await linkFirebaseIdentity(idToken, accessToken);
-        alert(response.ok ? 'Google account linked successfully.' : (response.data?.message || 'Unable to link Google account.'));
-      } catch (error) {
-        alert('Unable to link Google account.');
+      } finally {
+        googleButton.disabled = !ROLE_CONFIG[loginRoleInput.value]?.googleEnabled;
       }
     });
   }
@@ -7588,7 +7864,7 @@ function attachRegisterHandlers() {
     try {
       const result = await apiRegister(schoolName, adminName, email, phone, country, password);
       if (!result.ok || result.data?.status !== 'ok') {
-        messageSlot.innerHTML = `<div class="rounded-3xl border border-rose-100 bg-rose-50 p-4 text-rose-800">${result.data?.message || 'Unable to create school account.'}</div>`;
+        messageSlot.innerHTML = `<div class="rounded-3xl border border-rose-100 bg-rose-50 p-4 text-rose-800">${escapeHtml(result.data?.message || 'Unable to create school account.')}</div>`;
       } else {
         localStorage.setItem('globyedu_schoolId', result.data.schoolId);
         localStorage.setItem('globyedu_schoolName', schoolName);
@@ -7714,7 +7990,7 @@ function attachChangePasswordHandlers() {
     if (submitButton) submitButton.disabled = true;
     const result = await apiChangePassword(getAccessToken(), oldPassword, newPassword);
     if (!result.ok || result.data?.status !== 'ok') {
-      messageSlot.innerHTML = `<div class="rounded-3xl border border-rose-100 bg-rose-50 p-4 text-rose-800">${result.data?.message || 'Unable to change password.'}</div>`;
+      messageSlot.innerHTML = `<div class="rounded-3xl border border-rose-100 bg-rose-50 p-4 text-rose-800">${escapeHtml(result.data?.message || 'Unable to change password.')}</div>`;
       if (submitButton) submitButton.disabled = false;
       return;
     }
@@ -7739,11 +8015,18 @@ async function route() {
   }
   if (current === 'login') {
     if (redirectAuthenticatedUser()) return;
-    await loadWebsiteCMSSettings();
-    return renderLoginPage();
+    renderLoginPage();
+    void loadWebsiteCMSSettings().then(() => {
+      if (routeGeneration === navigationId && parseHash().path === 'login') {
+        renderLoginPage();
+      }
+    }).catch((error) => {
+      console.warn('Unable to refresh public website settings:', error);
+    });
+    return;
   }
   if (current === 'platform-admin') {
-    return renderPlatformAdminPage();
+    return renderPlatformAdminPage(navigationId);
   }
   if (current === 'admin/login') {
     if (redirectAuthenticatedUser()) return;
@@ -7785,7 +8068,14 @@ async function route() {
   }
   if (current === 'school' || current.startsWith('school/')) {
     if (!requireAuth()) return;
-    if (await ensureSchoolAccessIsActive()) return;
+    const section = current === 'school' ? 'overview' : current.split('/')[1] || 'overview';
+    const schoolAccess = await ensureSchoolAccessIsActive(navigationId, section);
+    if (navigationId !== routeGeneration) return;
+    if (schoolAccess?.blocked) {
+      if (schoolAccess.suspension) renderSuspendedSchoolPage(schoolAccess.suspension);
+      else renderSchoolAccessUnavailablePage();
+      return;
+    }
     const authenticatedRole = getUserRole();
     if (authenticatedRole !== 'school_authority' && authenticatedRole !== 'school_head' && authenticatedRole !== 'super_admin' && !getPlatformAdminFlag()) {
       const redirectRole = authenticatedRole === 'teacher' ? 'teacher' : authenticatedRole === 'student' ? 'student' : 'student';
@@ -7793,12 +8083,17 @@ async function route() {
       location.hash = redirectPath;
       return;
     }
-    const section = current === 'school' ? 'overview' : current.split('/')[1] || 'overview';
-    return renderSchoolDashboardPage(section, navigationId);
+    return renderSchoolDashboardPage(section, navigationId, schoolAccess);
   }
   if (current.startsWith('role/')) {
     if (!requireAuth()) return;
-    if (await ensureSchoolAccessIsActive()) return;
+    const schoolAccess = await ensureSchoolAccessIsActive(navigationId);
+    if (navigationId !== routeGeneration) return;
+    if (schoolAccess?.blocked) {
+      if (schoolAccess.suspension) renderSuspendedSchoolPage(schoolAccess.suspension);
+      else renderSchoolAccessUnavailablePage();
+      return;
+    }
     const [, role, section] = current.split('/');
     const authenticatedRole = getUserRole();
     const allowedRoleRedirects = {
@@ -7817,7 +8112,7 @@ async function route() {
     if (role === 'super_admin' || getUserRole() === 'super_admin' || getPlatformAdminFlag()) {
       return renderAdminPage('overview');
     }
-    return renderRolePage(role || 'super_admin', section || 'overview', navigationId);
+    return renderRolePage(role || 'super_admin', section || 'overview', navigationId, schoolAccess);
   }
 
   return renderNotFoundPage();
@@ -8390,8 +8685,11 @@ window.addEventListener('hashchange', route);
 window.addEventListener('DOMContentLoaded', async () => {
   route();
   scheduleAccessTokenRefresh();
-  await registerServiceWorker();
   setupPwaInstallPrompt();
-  setupNetworkStatusWatcher();
-  showPendingUpdateNoticeOnLoad();
+  const deferUntilIdle = window.requestIdleCallback || ((callback) => window.setTimeout(callback, 1));
+  deferUntilIdle(() => {
+    void registerServiceWorker();
+    setupNetworkStatusWatcher();
+    showPendingUpdateNoticeOnLoad();
+  });
 });

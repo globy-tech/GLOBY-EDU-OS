@@ -155,6 +155,10 @@ export async function fetchSchoolDetails(token, schoolId) {
   return getJson(`/api/v1/schools/${encodeURIComponent(schoolId)}`, token);
 }
 
+export async function fetchAcademicDashboardData(token, schoolId) {
+  return getJson(`/api/v1/schools/${encodeURIComponent(schoolId)}/academic-dashboard`, token);
+}
+
 export async function fetchSchoolCalendar(token, schoolId) {
   return getJson(`/api/v1/schools/${encodeURIComponent(schoolId)}/calendar`, token);
 }

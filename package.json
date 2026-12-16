@@ -16,6 +16,7 @@
     "build": "node scripts/build-production.js",
     "bootstrap:super-admin": "node backend/scripts/bootstrap-super-admin.js",
     "recover:orphaned-super-admin": "node backend/scripts/recover-orphaned-super-admin.js",
+    "restore:existing-super-admin-record": "node backend/scripts/restore-existing-super-admin-record.js",
     "build:marketing-css": "tailwindcss -i ./frontend/marketing/src/styles.css -o ./frontend/marketing/src/styles.generated.css --config ./frontend/marketing/tailwind.config.js",
     "dev": "concurrently \"npm --prefix backend run dev\"",
     "lint": "eslint . --ext .ts,.tsx,.js,.jsx",
@@ -33,13 +34,26 @@
     "jest": "^29.0.0",
     "postcss": "^8.5.25",
     "prettier": "^2.0.0",
-    "prisma": "^6.19.3",
+    "prisma": "^7.10.1",
     "tailwindcss": "^4.3.3",
     "typescript": "^5.1.0"
   },
   "dependencies": {
-    "@prisma/client": "^6.19.3",
-    "firebase": "^12.16.0",
-    "firebase-admin": "^14.2.0"
+    "@prisma/adapter-pg": "^7.10.1",
+    "@prisma/client": "^7.10.1",
+    "firebase": "^13.5.0",
+    "firebase-admin": "^14.6.0",
+    "pg": "^8.23.1"
+  },
+  "overrides": {
+    "@fastify/busboy": "3.2.7",
+    "body-parser": "1.20.9",
+    "jsonwebtoken": {
+      "semver": "7.8.6"
+    },
+    "protobufjs": "7.6.6",
+    "qs": "6.17.2",
+    "zod": "4.6.7",
+    "websocket-driver": "0.8.3"
   }
 }

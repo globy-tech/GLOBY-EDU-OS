@@ -37,6 +37,7 @@ async function loadFirebaseModules() {
     createUserWithEmailAndPassword: authModule.createUserWithEmailAndPassword,
     sendPasswordResetEmail: authModule.sendPasswordResetEmail,
     signInWithPopup: authModule.signInWithPopup,
+    linkWithPopup: authModule.linkWithPopup,
     GoogleAuthProvider: authModule.GoogleAuthProvider,
     applyActionCode: authModule.applyActionCode,
     confirmPasswordReset: authModule.confirmPasswordReset,
@@ -59,8 +60,19 @@ async function firebaseSignInWithGoogle() {
   return signInWithPopup(auth, provider);
 }
 
-async function firebaseLinkGoogle() {
-  return firebaseSignInWithGoogle();
+async function firebaseLinkGoogleToCurrentUser() {
+  const { auth, linkWithPopup, signInWithPopup, GoogleAuthProvider } = await loadFirebaseModules();
+  const currentUser = auth.currentUser;
+  if (!currentUser) {
+    throw new Error('Sign in with your teacher email and password before connecting Google.');
+  }
+
+  const provider = new GoogleAuthProvider();
+  provider.setCustomParameters({ prompt: 'select_account' });
+  if (currentUser.providerData?.some((entry) => entry.providerId === 'google.com')) {
+    return signInWithPopup(auth, provider);
+  }
+  return linkWithPopup(currentUser, provider);
 }
 
 async function firebaseCreateUserWithEmail(email, password) {
@@ -100,7 +112,7 @@ export {
   isFirebaseConfigured,
   firebaseSignInWithEmail,
   firebaseSignInWithGoogle,
-  firebaseLinkGoogle,
+  firebaseLinkGoogleToCurrentUser,
   firebaseSendPasswordResetEmail,
   firebaseApplyActionCode,
   firebaseConfirmPasswordReset,

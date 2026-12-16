@@ -17,6 +17,9 @@ const environmentKeys = [
   'USE_REAL_DATABASE',
   'RENDER_SERVICE_ID',
   'NODE_ENV',
+  'HOST',
+  'PORT',
+  'APP_URL',
   'DATA_STORE_MODE',
   'GLOBY_QA_MODE',
   ...Object.keys(isolatedPaths),
@@ -27,6 +30,9 @@ delete process.env.DATABASE_URL;
 delete process.env.USE_REAL_DATABASE;
 delete process.env.RENDER_SERVICE_ID;
 process.env.NODE_ENV = 'test';
+process.env.HOST = '127.0.0.1';
+process.env.PORT = '4001';
+process.env.APP_URL = 'http://127.0.0.1:4001';
 process.env.DATA_STORE_MODE = 'json';
 process.env.GLOBY_QA_MODE = 'true';
 Object.assign(process.env, isolatedPaths);

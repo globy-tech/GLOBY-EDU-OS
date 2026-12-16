@@ -9,6 +9,10 @@ const firebaseCore = require('../../../firebase.core');
 const prisma = require('../../../config/prisma.client');
 const { loadSchoolData } = require('../../school/fallback.school');
 const { findFallbackUser, findFallbackUserByPayload } = require('./fallback-user');
+const {
+  isMockAuthAllowed,
+  isDevelopmentFallbackAuthAllowed,
+} = require('../../../config/qa-config');
 
 function parseMockToken(token) {
   if (!token || !token.startsWith('mock-jwt-')) return null;
@@ -24,7 +28,6 @@ function parseMockToken(token) {
 
 function isFallbackLocalToken(payload) {
   if (!payload || typeof payload.userId !== 'string') return false;
-  if (!payload.tenantId) return false;
   return payload.userId.includes(':') && payload.roles && Array.isArray(payload.roles);
 }
 
@@ -221,6 +224,10 @@ async function authMiddleware(req, res, next) {
       return next();
     }
 
+    if (fallbackLocalToken && !isDevelopmentFallbackAuthAllowed(process.env)) {
+      return res.status(401).json({ status: 'error', message: 'Invalid or expired token.' });
+    }
+
     if (prisma && !prisma.__stub && payload.userId && !fallbackLocalToken) {
       const user = await prisma.user.findUnique({ where: { id: payload.userId } });
       if (!user || user.status !== 'active') {
@@ -249,11 +256,18 @@ async function authMiddleware(req, res, next) {
     if (enforcePasswordChange(req, res, req.user)) return;
     return next();
   } catch (err) {
-    const mockPayload = process.env.NODE_ENV !== 'production' ? parseMockToken(token) : null;
+    const mockPayload = isMockAuthAllowed(process.env) ? parseMockToken(token) : null;
     if (mockPayload) {
       const fallbackUser = findFallbackUser(mockPayload.schoolId, mockPayload.username);
       if (!fallbackUser) {
         return res.status(401).json({ status: 'error', message: 'Invalid or expired token.' });
+      }
+      const hasPlatformRole = fallbackUser.roles?.some((role) => {
+        const normalizedRole = String(role).trim().toLowerCase().replace(/[\s-]+/g, '_');
+        return normalizedRole === 'super_admin' || normalizedRole === 'platform_admin';
+      });
+      if (fallbackUser.platformAdmin === true || hasPlatformRole) {
+        return res.status(403).json({ status: 'error', message: 'Platform administrator authentication is not available through mock tokens.' });
       }
 
       req.user = fallbackUser;

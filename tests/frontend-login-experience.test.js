@@ -24,6 +24,33 @@ describe('login experience', () => {
     expect(loginSource).toContain('Google Sign In');
   });
 
+  it('limits Google sign-in to School Authority and Teachers and handles cancellation and network failures', () => {
+    const mainSource = fs.readFileSync(path.join(__dirname, '..', 'frontend', 'marketing', 'src', 'main.js'), 'utf8');
+    const loginSource = fs.readFileSync(path.join(__dirname, '..', 'frontend', 'marketing', 'src', 'pages', 'login.js'), 'utf8');
+
+    expect(mainSource).toContain("school_authority: {");
+    expect(mainSource).toContain("student: {");
+    expect(mainSource).toContain("teacher: {");
+    expect(mainSource).toMatch(/school_authority:\s*\{[\s\S]*?googleEnabled: true/);
+    expect(mainSource).toMatch(/teacher:\s*\{[\s\S]*?googleEnabled: true/);
+    expect(mainSource).toMatch(/student:\s*\{[\s\S]*?googleEnabled: false/);
+    expect(mainSource).toMatch(/platform_admin:\s*\{[\s\S]*?googleEnabled: false/);
+    expect(mainSource).toContain("['school_authority', 'teacher'].includes(role)");
+    expect(mainSource).toContain("googleButton.classList.toggle('inline-flex', config.googleEnabled);");
+    expect(loginSource).toMatch(/id="google-signin"[^>]*class="hidden /);
+    expect(mainSource).toContain('response = await studentLogin(schoolId, username, password);');
+    expect(mainSource).not.toContain('Enter your Student ID before using Google sign in.');
+    expect(mainSource).not.toContain('student-connect-google');
+    expect(mainSource).not.toContain('const credential = await firebaseLinkGoogle();');
+    expect(mainSource).toContain('firebaseLinkGoogleToCurrentUser');
+    expect(mainSource).toContain('teacher-connect-google');
+    expect(mainSource).toContain('Google sign-in was cancelled.');
+    expect(mainSource).toContain('A network error interrupted Google sign-in.');
+    expect(mainSource).toContain('await firebaseSignOutUser();');
+    expect(loginSource).toContain('aria-label="Sign in with Google"');
+    expect(loginSource).toContain('disabled:cursor-not-allowed');
+  });
+
   it('keeps responsive navigation and footer content from forcing tablet overflow', () => {
     const navbarSource = fs.readFileSync(path.join(__dirname, '..', 'frontend', 'marketing', 'src', 'components', 'navbar.js'), 'utf8');
     const footerSource = fs.readFileSync(path.join(__dirname, '..', 'frontend', 'marketing', 'src', 'components', 'footer.js'), 'utf8');
@@ -31,6 +58,79 @@ describe('login experience', () => {
     expect(navbarSource).toContain('xl:flex');
     expect(navbarSource).toContain('xl:hidden');
     expect(footerSource).toContain('flex flex-wrap gap-x-3 gap-y-2');
+  });
+
+  it('lazy-loads dashboard modules and defers nonessential login startup work', () => {
+    const mainSource = fs.readFileSync(path.join(__dirname, '..', 'frontend', 'marketing', 'src', 'main.js'), 'utf8');
+
+    expect(mainSource).not.toMatch(/import\s*\{\s*SchoolDashboardPage[\s\S]*\}\s*from\s*['"]\.\/pages\/school-dashboard\.js['"]/);
+    expect(mainSource).not.toMatch(/import\s*\{\s*AdminPage[\s\S]*\}\s*from\s*['"]\.\/pages\/admin\.js['"]/);
+    expect(mainSource).not.toMatch(/import\s*\{\s*PlatformAdminPage[\s\S]*\}\s*from\s*['"]\.\/pages\/platform-admin\.js['"]/);
+    expect(mainSource).toContain("import('./pages/school-dashboard.js')");
+    expect(mainSource).toContain("import('./pages/admin.js')");
+    expect(mainSource).toContain("import('./pages/platform-admin.js')");
+    expect(mainSource).toContain('renderLazyModuleFailure(navigationId)');
+    expect(mainSource).toContain('renderLoginPage();');
+    expect(mainSource).toContain('void loadWebsiteCMSSettings()');
+    expect(mainSource).toContain('deferUntilIdle');
+  });
+
+  it('loads Super Admin section data only for sections that require it', () => {
+    const mainSource = fs.readFileSync(path.join(__dirname, '..', 'frontend', 'marketing', 'src', 'main.js'), 'utf8');
+    const renderStart = mainSource.indexOf('async function renderAdminPage(');
+    const renderEnd = mainSource.indexOf('\nfunction attachAdminHandlers()', renderStart);
+    const renderSource = mainSource.slice(renderStart, renderEnd);
+
+    expect(renderSource).toContain("['overview', 'schools', 'users'");
+    expect(renderSource).toContain("['overview', 'schools', 'users'].includes(section)");
+    expect(renderSource).toContain("['pricing', 'payments', 'subscriptions', 'features'].includes(section)");
+    expect(renderSource).toContain("['overview', 'audit-logs'].includes(section)");
+    expect(renderSource).toContain("['overview', 'settings', 'security', 'system-settings'].includes(section)");
+    expect(renderSource).toContain('Promise.resolve(null)');
+  });
+
+  it('uses section-specific School Authority payloads and gates expensive rendering calculations', () => {
+    const mainSource = fs.readFileSync(path.join(__dirname, '..', 'frontend', 'marketing', 'src', 'main.js'), 'utf8');
+    const dashboardSource = fs.readFileSync(path.join(__dirname, '..', 'frontend', 'marketing', 'src', 'pages', 'school-dashboard.js'), 'utf8');
+    const ensureStart = mainSource.indexOf('async function ensureSchoolAccessIsActive');
+    const ensureEnd = mainSource.indexOf('\nconst TEACHER_ASSIGNABLE_CLASS_OPTIONS', ensureStart);
+    const ensureSource = mainSource.slice(ensureStart, ensureEnd);
+
+    expect(ensureSource).toContain(": normalizedSection === 'overview'");
+    expect(ensureSource).toContain('fetchSchoolSummary(token, schoolId)');
+    expect(ensureSource).toContain(": normalizedSection === 'admissions'");
+    expect(ensureSource).toContain('fetchAdmissions(token, schoolId)');
+    expect(dashboardSource).toContain("['attendance', 'overview'].includes(section)");
+    expect(dashboardSource).toContain("['exams', 'reports', 'academic', 'overview'].includes(section)");
+  });
+
+  it('uses lazy section template builders and session-scoped rendering reuse', () => {
+    const dashboardSource = fs.readFileSync(path.join(__dirname, '..', 'frontend', 'marketing', 'src', 'pages', 'school-dashboard.js'), 'utf8');
+    const mainSource = fs.readFileSync(path.join(__dirname, '..', 'frontend', 'marketing', 'src', 'main.js'), 'utf8');
+
+    expect(dashboardSource).toContain('teacherActivity: () => `');
+    expect(dashboardSource).toContain('overview: () => `');
+    expect(dashboardSource).toContain('settings: () => `');
+    expect(dashboardSource).not.toContain('...sectionContent');
+    expect(dashboardSource).toContain('const schoolDashboardSectionCache = new Map();');
+    expect(dashboardSource).toContain("cacheEligible && schoolDashboardSectionCache.has(cacheScopeKey)");
+    expect(dashboardSource).toContain('export function clearSchoolDashboardSectionCache()');
+    expect(dashboardSource).toContain("addEventListener('globyedu-clear-protected-dashboard-cache'");
+    expect(mainSource).toContain("dispatchEvent(new CustomEvent('globyedu-clear-protected-dashboard-cache')");
+    expect(dashboardSource).toContain('SCHOOL_DASHBOARD_SECTION_CACHE_LIMIT = 32');
+    expect(dashboardSource).toContain("!['profile', 'settings', 'notifications', 'messages', 'support', 'activity'].includes");
+  });
+
+  it('escapes authentication and provider error messages before inserting HTML', () => {
+    const mainSource = fs.readFileSync(path.join(__dirname, '..', 'frontend', 'marketing', 'src', 'main.js'), 'utf8');
+    const adminSource = fs.readFileSync(path.join(__dirname, '..', 'frontend', 'marketing', 'src', 'pages', 'admin.js'), 'utf8');
+    const registerSource = fs.readFileSync(path.join(__dirname, '..', 'frontend', 'marketing', 'src', 'pages', 'register-wizard.js'), 'utf8');
+
+    expect(mainSource).toContain('${escapeHtml(data?.message || fallbackMessage)}');
+    expect(mainSource).toContain('${escapeHtml(response.data?.message');
+    expect(mainSource).toContain('${escapeHtml(error.message');
+    expect(adminSource).toContain('status.textContent = `✗ Connection failed: ${error.message}`');
+    expect(registerSource).toContain('messageSlot.textContent = result.data?.message');
   });
 
   it('invalidates stale route renders and clears authentication state on logout', () => {
@@ -92,7 +192,7 @@ describe('login experience', () => {
     expect(mainSource).toContain("role === 'school_authority' || role === 'school_head' ? 'school_authority'");
     expect(mainSource).toContain("authenticatedRole !== 'school_head'");
     expect(mainSource).toContain("school_head: '#/school/overview'");
-    expect(mainSource).toContain("sessionRole === 'school_head' ? 'school_authority' : sessionRole");
+    expect(mainSource).toContain('const roleFromResponse = role;');
     expect(mainSource).toContain("if (authenticatedRole !== 'super_admin' && !getPlatformAdminFlag())");
     expect(mainSource).toContain("if (role === 'teacher' || role === 'student') return `#/role/${role}`;");
     expect(mainSource).toContain("location.hash = getDashboardPathForRole(getUserRole(), getPlatformAdminFlag());");

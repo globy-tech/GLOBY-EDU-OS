@@ -3,7 +3,6 @@ const os = require('os');
 const path = require('path');
 const crypto = require('crypto');
 const bcrypt = require('bcrypt');
-const authConfig = require('../backend/config/auth.config');
 
 const repositoryRoot = path.resolve(__dirname, '..');
 const qaHome = path.resolve(process.env.GLOBY_QA_HOME || path.join(process.env.LOCALAPPDATA || os.homedir(), 'GlobyEdu-QA'));
@@ -29,7 +28,11 @@ function writeNewFile(filePath, contents) {
 async function provision() {
   assertSafeTarget();
   const password = `QA-${crypto.randomBytes(24).toString('base64url')}-Aa1!`;
-  const passwordHash = await bcrypt.hash(password, authConfig.bcrypt.saltRounds);
+  const bcryptSaltRounds = parseInt(process.env.BCRYPT_SALT_ROUNDS || '12', 10);
+  if (!Number.isInteger(bcryptSaltRounds) || bcryptSaltRounds < 4 || bcryptSaltRounds > 15) {
+    throw new Error('BCRYPT_SALT_ROUNDS must be an integer from 4 through 15.');
+  }
+  const passwordHash = await bcrypt.hash(password, bcryptSaltRounds);
   const now = new Date();
   const classRows = Array.from({ length: 4 }, (_, index) => {
     const number = String(index + 1).padStart(2, '0');

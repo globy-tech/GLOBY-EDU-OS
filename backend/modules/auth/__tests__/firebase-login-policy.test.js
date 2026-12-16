@@ -2,7 +2,11 @@ jest.mock('../../../firebase.admin', () => ({
   isFirebaseConfigured: () => true,
   getUserByEmail: jest.fn(),
   getUser: jest.fn(),
-  verifyIdToken: jest.fn(async () => ({ email: 'linked@globy.test', email_verified: true })),
+  verifyIdToken: jest.fn(async () => ({
+    uid: 'firebase-user-1',
+    email: 'linked@globy.test',
+    email_verified: true,
+  })),
 }));
 
 jest.mock('../../../config/prisma.client', () => ({
@@ -60,6 +64,7 @@ function mockFirebaseSchoolLogin(school, userOverrides = {}) {
     tenantId: 'globy-school',
     role: 'school_authority',
     roles: ['school_authority'],
+    firebaseUid: 'firebase-user-1',
     status: 'active',
     isVerified: true,
     passwordHash: 'firebase-test-hash',
@@ -89,7 +94,11 @@ describe('Firebase login account-linking policy', () => {
 
   test('rejects an unlinked Firebase account without creating a user', async () => {
     const firebaseAdmin = require('../../../firebase.admin');
-    firebaseAdmin.verifyIdToken.mockResolvedValueOnce({ email: 'unknown@globy.test', email_verified: true });
+    firebaseAdmin.verifyIdToken.mockResolvedValueOnce({
+      uid: 'unregistered-google-uid',
+      email: 'unknown@globy.test',
+      email_verified: true,
+    });
 
     await expect(authService.loginWithFirebaseIdToken('firebase-token', 'globy-school'))
       .rejects.toThrow(/account not recognized/i);
@@ -115,6 +124,89 @@ describe('Firebase login account-linking policy', () => {
   test('rejects a linked non-super-admin account for platform login', async () => {
     await expect(authService.loginWithFirebaseIdToken('firebase-token', 'globy-school', { platformAdminMode: true }))
       .rejects.toThrow(/dedicated platform administrator login/i);
+  });
+
+  test('rejects an unsupported client-supplied role', async () => {
+    await expect(authService.loginWithFirebaseIdToken('firebase-token', 'globy-school', {
+      identifier: 'linked@globy.test',
+      loginType: 'super_admin',
+    })).rejects.toThrow(/not eligible for school Google sign-in/i);
+  });
+
+  test('rejects a school account whose existing Firebase UID conflicts with the Google UID', async () => {
+    mockFirebaseSchoolLogin({
+      schoolId: 'globy-school',
+      schoolStatus: 'active',
+      subscriptionStatus: 'active',
+    }, { firebaseUid: 'password-auth-uid' });
+    const firebaseAdmin = require('../../../firebase.admin');
+    firebaseAdmin.verifyIdToken.mockResolvedValueOnce({
+      uid: 'google-uid-not-linked',
+      email: 'linked@globy.test',
+      email_verified: true,
+    });
+
+    await expect(authService.loginWithFirebaseIdToken('google-token', 'globy-school', {
+      identifier: 'linked@globy.test',
+      loginType: 'school_authority',
+    })).rejects.toThrow(/different sign-in identity/i);
+  });
+
+  test('rejects a disabled school user before issuing a session', async () => {
+    mockFirebaseSchoolLogin({
+      schoolId: 'globy-school',
+      schoolStatus: 'active',
+      subscriptionStatus: 'active',
+    }, { status: 'disabled' });
+
+    await expect(authService.loginWithFirebaseIdToken('firebase-token', 'globy-school', {
+      identifier: 'linked@globy.test',
+      loginType: 'school_authority',
+    })).rejects.toThrow(/not active/i);
+  });
+
+  test('does not automatically link an account without a matching identifier', async () => {
+    mockFirebaseSchoolLogin({
+      schoolId: 'globy-school',
+      schoolStatus: 'active',
+      subscriptionStatus: 'active',
+    }, { firebaseUid: null });
+    const firebaseAdmin = require('../../../firebase.admin');
+    firebaseAdmin.verifyIdToken.mockResolvedValueOnce({
+      uid: 'unlinked-google-uid',
+      email: 'linked@globy.test',
+      email_verified: true,
+    });
+
+    await expect(authService.loginWithFirebaseIdToken('google-token', 'globy-school', {
+      loginType: 'school_authority',
+    })).rejects.toThrow(/account not recognized/i);
+  });
+
+  test('rejects ambiguous duplicate school accounts rather than linking either record', async () => {
+    const { userRecord } = mockFirebaseSchoolLogin({
+      schoolId: 'globy-school',
+      schoolStatus: 'active',
+      subscriptionStatus: 'active',
+    }, { firebaseUid: null });
+    const duplicateUser = {
+      ...userRecord,
+      id: 'duplicate-school-user',
+      firebaseUid: null,
+    };
+    const listBySchool = jest.spyOn(firebaseCore, 'listBySchool').mockResolvedValue([userRecord, duplicateUser]);
+    const firebaseAdmin = require('../../../firebase.admin');
+    firebaseAdmin.verifyIdToken.mockResolvedValueOnce({
+      uid: 'unlinked-google-uid',
+      email: 'linked@globy.test',
+      email_verified: true,
+    });
+
+    await expect(authService.loginWithFirebaseIdToken('google-token', 'globy-school', {
+      identifier: 'linked@globy.test',
+      loginType: 'school_authority',
+    })).rejects.toThrow(/more than one account matches/i);
+    expect(listBySchool).toHaveBeenCalledWith('users', 'globy-school');
   });
 
   test('returns explicit tenant and school identifiers for linked accounts', async () => {
@@ -168,14 +260,33 @@ describe('Firebase login account-linking policy', () => {
     }, {
       role: 'teacher',
       roles: ['teacher'],
+      teacherId: 'T-ABC12345',
       isVerified: false,
       emailVerified: false,
       firebaseUid: 'firebase-user-1',
     });
     const firebaseAdmin = require('../../../firebase.admin');
+    const teacherRecord = {
+      id: 'globy-school:T-ABC12345',
+      schoolId: 'globy-school',
+      teacherId: 'T-ABC12345',
+      firebaseUid: 'firebase-user-1',
+      email: 'linked@globy.test',
+      status: 'active',
+    };
+    firebaseAdmin.getUser.mockResolvedValue({
+      uid: 'firebase-user-1',
+      email: 'linked@globy.test',
+      emailVerified: true,
+      disabled: false,
+    });
+    jest.spyOn(firebaseCore, 'listBySchool').mockImplementation(async (collection) => (
+      collection === 'users' ? [userRecord] : [teacherRecord]
+    ));
     const saveById = jest.spyOn(firebaseCore, 'saveById').mockImplementation(async (collection, id, updates) => {
-      Object.assign(userRecord, updates);
-      return { id, ...userRecord };
+      const target = collection === 'users' ? userRecord : teacherRecord;
+      Object.assign(target, updates);
+      return { id, ...target };
     });
     firebaseAdmin.verifyIdToken.mockResolvedValueOnce({
       uid: 'firebase-user-1',
@@ -183,13 +294,17 @@ describe('Firebase login account-linking policy', () => {
       email_verified: true,
     });
 
-    const result = await authService.loginWithFirebaseIdToken('firebase-token', 'globy-school');
+    const result = await authService.loginWithFirebaseIdToken('firebase-token', 'globy-school', {
+      identifier: 'linked@globy.test',
+      loginType: 'teacher',
+    });
 
-    expect(saveById).toHaveBeenCalledWith('users', 'school-user-1', {
+    expect(saveById).toHaveBeenCalledWith('users', 'school-user-1', expect.objectContaining({
       isVerified: true,
       emailVerified: true,
       firebaseUid: 'firebase-user-1',
-    }, true);
+      invitationStatus: 'activated',
+    }), true);
     expect(result.user).toMatchObject({
       role: 'teacher',
       isVerified: true,
@@ -367,7 +482,7 @@ describe('Firebase login account-linking policy', () => {
 
       const expectedFailure = overrides.roles[0] === 'teacher'
         ? /Active teacher account not found/i
-        : /account not recognized/i;
+        : /not authorized|account not recognized/i;
       await expect(authService.loginWithFirebaseIdToken('firebase-token', 'globy-school', {
         identifier: 'linked@globy.test',
         loginType: 'teacher',
@@ -445,7 +560,11 @@ describe('Firebase login account-linking policy', () => {
     await expect(authService.login('globy-school', 'linked@globy.test', 'test-password'))
       .resolves.toMatchObject({ user: { schoolId: 'globy-school' } });
 
-    firebaseAdmin.verifyIdToken.mockResolvedValueOnce({ email: 'linked@globy.test', email_verified: true });
+    firebaseAdmin.verifyIdToken.mockResolvedValueOnce({
+      uid: 'firebase-user-1',
+      email: 'linked@globy.test',
+      email_verified: true,
+    });
     await expect(authService.loginWithFirebaseIdToken('firebase-token', 'globy-school'))
       .resolves.toMatchObject({ user: { schoolId: 'globy-school' } });
   });

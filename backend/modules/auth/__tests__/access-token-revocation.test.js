@@ -1,3 +1,4 @@
+const crypto = require('crypto');
 const jwt = require('jsonwebtoken');
 
 describe('fallback access token revocation', () => {
@@ -5,7 +6,7 @@ describe('fallback access token revocation', () => {
 
   beforeEach(() => {
     jest.resetModules();
-    process.env.JWT_ACCESS_SECRET = 'isolated-test-access-secret';
+    process.env.JWT_ACCESS_SECRET = crypto.randomBytes(32).toString('hex');
   });
 
   afterAll(() => {

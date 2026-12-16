@@ -3,6 +3,36 @@ const path = require('path');
 const { spawnSync } = require('child_process');
 
 describe('marketing frontend syntax', () => {
+  it('escapes user-controlled values rendered through frontend HTML templates', () => {
+    const registrationPath = path.join(__dirname, '..', 'frontend', 'marketing', 'src', 'pages', 'register-wizard.js');
+    const entryPath = path.join(__dirname, '..', 'frontend', 'marketing', 'src', 'main.js');
+    const legacyLayoutPath = path.join(__dirname, '..', 'frontend', 'src', 'components', 'layout.js');
+    const legacyLoginPath = path.join(__dirname, '..', 'frontend', 'src', 'components', 'login.js');
+    const legacyDashboardPath = path.join(__dirname, '..', 'frontend', 'src', 'components', 'dashboard.js');
+
+    const registrationSource = fs.readFileSync(registrationPath, 'utf8');
+    const entrySource = fs.readFileSync(entryPath, 'utf8');
+    const legacyLayoutSource = fs.readFileSync(legacyLayoutPath, 'utf8');
+    const legacyLoginSource = fs.readFileSync(legacyLoginPath, 'utf8');
+    const legacyDashboardSource = fs.readFileSync(legacyDashboardPath, 'utf8');
+
+    expect(registrationSource).toContain('${escapeHtml(values.schoolName');
+    expect(registrationSource).toContain('${escapeHtml(values.head.fullName');
+    expect(registrationSource).toContain('${escapeHtml(values.address');
+    expect(legacyLayoutSource).toContain('${escapeHtml(message)}');
+    expect(legacyLoginSource).toContain('${escapeHtml(school.schoolId)}');
+    expect(legacyDashboardSource).toContain('${escapeHtml(username)}');
+    expect(entrySource).toContain('${escapeHtml(schoolName)}');
+    expect(entrySource).toContain('${escapeHtml(schoolId)}');
+  });
+
+  it('adds noopener and noreferrer to legacy external links', () => {
+    const footerPath = path.join(__dirname, '..', 'frontend', 'src', 'components', 'footer.js');
+    const footerSource = fs.readFileSync(footerPath, 'utf8');
+    expect(footerSource.match(/target="_blank"/g)).toHaveLength(3);
+    expect(footerSource).not.toMatch(/target="_blank"(?![^>]*rel="noopener noreferrer")/);
+  });
+
   it('parses the changed marketing modules without syntax errors', () => {
     const sourcePaths = [
       path.join(__dirname, '..', 'frontend', 'marketing', 'src', 'main.js'),
@@ -260,21 +290,22 @@ describe('marketing frontend syntax', () => {
     expect(mainSource).toContain("if (['activity', 'activity-log', 'logs'].includes(key)) return 'activity';");
     expect(mainSource).toContain("if (['profile', 'school-profile', 'school_profile'].includes(key)) return 'profile';");
     expect(mainSource).toContain("if (['settings', 'configuration', 'config'].includes(key)) return 'settings';");
-    expect(dashboardSource).toMatch(/^\s*activity:\s*`/m);
-    expect(dashboardSource).toMatch(/^\s*profile:\s*`/m);
-    expect(dashboardSource).toMatch(/^\s*settings:\s*`/m);
+    expect(dashboardSource).toMatch(/^\s*activity:\s*\(\)\s*=>\s*`/m);
+    expect(dashboardSource).toMatch(/^\s*profile:\s*\(\)\s*=>\s*`/m);
+    expect(dashboardSource).toMatch(/^\s*settings:\s*\(\)\s*=>\s*`/m);
 
     const sectionMapStart = dashboardSource.indexOf('const sectionContent = {');
-    const sectionMapEnd = dashboardSource.indexOf('\n  const sectionContentByRoute', sectionMapStart);
+    const sectionMapEnd = dashboardSource.indexOf('\n  let renderedSection', sectionMapStart);
     const sectionMap = dashboardSource.slice(sectionMapStart, sectionMapEnd);
     for (const section of ['activity', 'profile', 'settings']) {
       expect(sectionMap.match(new RegExp(`^\\s{4}${section}:`, 'gm'))).toHaveLength(1);
     }
-    expect(sectionMap).toMatch(/^\s{4}teacherActivity:\s*`/m);
-    expect(sectionMap).toMatch(/^\s{4}schoolProfile:\s*`/m);
-    expect(sectionMap).toMatch(/^\s{4}schoolSettings:\s*`/m);
-    expect(dashboardSource).toContain('activity: `${sectionContent.activity}${sectionContent.teacherActivity}`');
-    expect(dashboardSource).toContain('profile: `${sectionContent.schoolProfile}${sectionContent.profile}`');
-    expect(dashboardSource).toContain('settings: `${sectionContent.schoolSettings}${sectionContent.settings}`');
+    expect(sectionMap).toMatch(/^\s{4}teacherActivity:\s*\(\)\s*=>\s*`/m);
+    expect(sectionMap).toMatch(/^\s{4}schoolProfile:\s*\(\)\s*=>\s*`/m);
+    expect(sectionMap).toMatch(/^\s{4}schoolSettings:\s*\(\)\s*=>\s*`/m);
+    expect(dashboardSource).toContain('sectionContent.activity()');
+    expect(dashboardSource).toContain('sectionContent.teacherActivity()');
+    expect(dashboardSource).toContain('sectionContent.schoolProfile()');
+    expect(dashboardSource).toContain('sectionContent.profile()');
   });
 });

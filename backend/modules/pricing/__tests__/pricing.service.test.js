@@ -213,6 +213,36 @@ describe('authoritative pricing service', () => {
     }
   });
 
+  it('rejects refund requests for payments that were never activated', async () => {
+    const originalFetch = global.fetch;
+    global.fetch = jest.fn().mockResolvedValue({
+      ok: true,
+      json: async () => ({ status: true, data: { reference: 'paystack-refund-unpaid', authorization_url: 'https://checkout.test/refund' } }),
+    });
+    const originalSecret = process.env.PAYSTACK_SECRET_KEY;
+    process.env.PAYSTACK_SECRET_KEY = 'server-only-test-secret';
+    try {
+      const checkout = await paymentService.initializeCheckout({
+        schoolId: 'school-refund-unpaid',
+        email: 'unpaid@example.test',
+        planSlug: 'starter',
+        billingPeriod: 'monthly',
+        callbackUrl: 'https://example.com/checkout',
+        acceptance: { terms: true, privacy: true, paymentRefund: true },
+      });
+
+      await expect(paymentService.requestRefund({
+        schoolId: 'school-refund-unpaid',
+        reference: checkout.reference,
+        reason: 'Unpaid refund attempt',
+      })).rejects.toThrow('Only a successfully paid payment');
+    } finally {
+      global.fetch = originalFetch;
+      if (originalSecret === undefined) delete process.env.PAYSTACK_SECRET_KEY;
+      else process.env.PAYSTACK_SECRET_KEY = originalSecret;
+    }
+  });
+
   it('records out-of-window refund requests without throwing and preserves the decision trail', async () => {
     const originalFetch = global.fetch;
     global.fetch = jest.fn().mockResolvedValue({

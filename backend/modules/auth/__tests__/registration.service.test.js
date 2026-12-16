@@ -80,4 +80,40 @@ describe('registration service', () => {
     expect(result.ok).toBe(false);
     expect(result.message).toContain('country');
   });
+
+  test('rejects school names containing HTML or control characters', () => {
+    const result = validateRegistrationPayload({
+      schoolName: '<img src=x onerror=alert(1)>',
+      country: 'Ghana',
+      head: {
+        fullName: 'Jane Doe',
+        email: 'jane@safe.edu',
+        phone: '+233200000002',
+        password: 'StrongPass@123',
+        confirmPassword: 'StrongPass@123',
+      },
+      agreements: { terms: true, privacy: true, emailVerification: true },
+    });
+
+    expect(result.ok).toBe(false);
+    expect(result.message).toContain('HTML or control characters');
+  });
+
+  test('rejects oversized school names', () => {
+    const result = validateRegistrationPayload({
+      schoolName: 'A'.repeat(121),
+      country: 'Ghana',
+      head: {
+        fullName: 'Jane Doe',
+        email: 'jane@safe.edu',
+        phone: '+233200000002',
+        password: 'StrongPass@123',
+        confirmPassword: 'StrongPass@123',
+      },
+      agreements: { terms: true, privacy: true, emailVerification: true },
+    });
+
+    expect(result.ok).toBe(false);
+    expect(result.message).toContain('120 characters');
+  });
 });

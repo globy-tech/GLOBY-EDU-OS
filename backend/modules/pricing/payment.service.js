@@ -210,6 +210,9 @@ async function requestRefund({ schoolId, reference, reason }) {
   assertPaymentsAllowed();
   const payment = await getPayment(reference);
   if (!payment || payment.schoolId !== schoolId) throw new Error('Payment was not found for this school.');
+  if (!['verified', 'activated'].includes(String(payment.status || '').toLowerCase())) {
+    throw new Error('Only a successfully paid payment can request a refund.');
+  }
   const paidAt = new Date(payment.paidAt || payment.createdAt || Date.now());
   const now = new Date();
   const eligible = now.getTime() - paidAt.getTime() <= 14 * 24 * 60 * 60 * 1000;

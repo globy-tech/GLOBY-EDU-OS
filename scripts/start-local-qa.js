@@ -78,6 +78,7 @@ async function startLocalQa() {
     GLOBY_PASSWORD_RESET_TOKENS_FILE: path.join(qaHome, 'password-reset-tokens.json'),
     DATABASE_URL: '',
     USE_REAL_DATABASE: '',
+    HOST: '127.0.0.1',
     APP_URL: 'http://127.0.0.1:4001',
   };
   for (const variable of externalServiceVariables) env[variable] = '';

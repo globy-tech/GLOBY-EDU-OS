@@ -17,11 +17,19 @@ describe('isolated audit storage path', () => {
     GLOBY_QA_HOME: process.env.GLOBY_QA_HOME,
     GLOBY_SCHOOLS_FILE: process.env.GLOBY_SCHOOLS_FILE,
     GLOBY_PASSWORD_RESET_TOKENS_FILE: process.env.GLOBY_PASSWORD_RESET_TOKENS_FILE,
+    HOST: process.env.HOST,
+    PORT: process.env.PORT,
+    APP_URL: process.env.APP_URL,
+    DATABASE_URL: process.env.DATABASE_URL,
+    USE_REAL_DATABASE: process.env.USE_REAL_DATABASE,
   };
   let auditService;
 
   beforeAll(() => {
     process.env.GLOBY_AUDIT_FILE = auditFile;
+    process.env.HOST = '127.0.0.1';
+    process.env.PORT = '4001';
+    process.env.APP_URL = 'http://127.0.0.1:4001';
     process.env.DATA_STORE_MODE = 'json';
     process.env.GLOBY_QA_MODE = 'false';
     jest.resetModules();
@@ -52,6 +60,8 @@ describe('isolated audit storage path', () => {
     const externalServiceVariables = require('../../../config/qa-config').EXTERNAL_SERVICE_VARIABLES;
     const previousExternalValues = new Map(externalServiceVariables.map((key) => [key, process.env[key]]));
     externalServiceVariables.forEach((key) => { delete process.env[key]; });
+    process.env.DATABASE_URL = '';
+    process.env.USE_REAL_DATABASE = '';
     process.env.GLOBY_QA_MODE = 'true';
     process.env.GLOBY_QA_HOME = directory;
     process.env.GLOBY_SCHOOLS_FILE = schoolFile;

@@ -8,6 +8,15 @@ const COUNTRY_OPTIONS = [
   'Ghana', 'Nigeria', 'Kenya', 'Uganda', 'South Africa', 'United Kingdom', 'United States', 'Canada', 'India', 'Australia', 'Rwanda', 'Tanzania', 'Zambia', 'Egypt', 'Morocco',
 ];
 
+function escapeHtml(value) {
+  return String(value ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
 function getPasswordStrength(password) {
   if (!password) return { score: 0, label: 'Enter a password', tone: 'slate' };
   const checks = [/.{8,}/, /[A-Z]/, /[a-z]/, /\d/, /[^A-Za-z0-9]/];
@@ -295,9 +304,9 @@ export function attachRegisterWizardHandlers() {
       const values = readFormValues();
       reviewSummary.innerHTML = `
         <div class="grid gap-4 md:grid-cols-2">
-          <div><p class="text-xs uppercase tracking-[0.3em] text-slate-500">School</p><p class="mt-2 font-semibold text-slate-900">${values.schoolName || '—'}</p><p class="mt-1 text-slate-600">${values.schoolType || '—'} • ${values.country || '—'}</p></div>
-          <div><p class="text-xs uppercase tracking-[0.3em] text-slate-500">Authority</p><p class="mt-2 font-semibold text-slate-900">${values.head.fullName || '—'}</p><p class="mt-1 text-slate-600">${values.head.email || '—'}</p></div>
-          <div><p class="text-xs uppercase tracking-[0.3em] text-slate-500">Location</p><p class="mt-2 font-semibold text-slate-900">${values.city || '—'}, ${values.state || '—'}</p><p class="mt-1 text-slate-600">${values.address || '—'}</p></div>
+          <div><p class="text-xs uppercase tracking-[0.3em] text-slate-500">School</p><p class="mt-2 font-semibold text-slate-900">${escapeHtml(values.schoolName || '—')}</p><p class="mt-1 text-slate-600">${escapeHtml(values.schoolType || '—')} • ${escapeHtml(values.country || '—')}</p></div>
+          <div><p class="text-xs uppercase tracking-[0.3em] text-slate-500">Authority</p><p class="mt-2 font-semibold text-slate-900">${escapeHtml(values.head.fullName || '—')}</p><p class="mt-1 text-slate-600">${escapeHtml(values.head.email || '—')}</p></div>
+          <div><p class="text-xs uppercase tracking-[0.3em] text-slate-500">Location</p><p class="mt-2 font-semibold text-slate-900">${escapeHtml(values.city || '—')}, ${escapeHtml(values.state || '—')}</p><p class="mt-1 text-slate-600">${escapeHtml(values.address || '—')}</p></div>
           <div><p class="text-xs uppercase tracking-[0.3em] text-slate-500">Trial</p><p class="mt-2 font-semibold text-slate-900">14-Day Trial</p><p class="mt-1 text-slate-600">Your tenant will be activated immediately.</p></div>
         </div>`;
     }
@@ -500,7 +509,7 @@ export function attachRegisterWizardHandlers() {
       if (!result.ok || result.data?.status !== 'ok') {
         loadingOverlay.classList.add('hidden');
         loadingOverlay.classList.remove('flex');
-        messageSlot.innerHTML = `<div class="rounded-2xl border border-rose-100 bg-rose-50 p-4 text-rose-800">${result.data?.message || 'We could not create your school account right now. Please try again.'}</div>`;
+        messageSlot.textContent = result.data?.message || 'We could not create your school account right now. Please try again.';
         submitBtn.disabled = false;
         submitBtn.textContent = 'Create School Account';
         return;

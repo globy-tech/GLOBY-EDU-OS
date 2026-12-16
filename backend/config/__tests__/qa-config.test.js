@@ -1,7 +1,13 @@
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
-const { assertIsolatedQaConfiguration, assertTestDataFilePath } = require('../qa-config');
+const crypto = require('crypto');
+const {
+  assertIsolatedQaConfiguration,
+  assertTestDataFilePath,
+  isMockAuthAllowed,
+  isDevelopmentFallbackAuthAllowed,
+} = require('../qa-config');
 
 function createTempDirectory() {
   return fs.mkdtempSync(path.join(os.tmpdir(), `globy-qa-config-${process.pid}-`));
@@ -11,11 +17,16 @@ function createQaEnv(qaHome) {
   return {
     GLOBY_QA_MODE: 'true',
     NODE_ENV: 'development',
+    HOST: '127.0.0.1',
+    PORT: '4001',
+    APP_URL: 'http://127.0.0.1:4001',
     DATA_STORE_MODE: 'json',
     GLOBY_QA_HOME: qaHome,
     GLOBY_SCHOOLS_FILE: path.join(qaHome, 'schools.json'),
     GLOBY_AUDIT_FILE: path.join(qaHome, 'audit-logs.json'),
     GLOBY_PASSWORD_RESET_TOKENS_FILE: path.join(qaHome, 'password-reset-tokens.json'),
+    JWT_ACCESS_SECRET: crypto.randomBytes(48).toString('base64'),
+    JWT_REFRESH_SECRET: crypto.randomBytes(48).toString('base64'),
   };
 }
 
@@ -43,8 +54,51 @@ describe('isolated QA configuration', () => {
     expect(() => assertIsolatedQaConfiguration(createQaEnv(qaHome))).not.toThrow();
   });
 
+  test('allows mock authentication only for fully configured isolated QA', () => {
+    const env = createQaEnv(qaHome);
+    expect(isMockAuthAllowed(env)).toBe(true);
+
+    expect(isMockAuthAllowed({ ...env, GLOBY_QA_MODE: 'false' })).toBe(false);
+    expect(isMockAuthAllowed({ ...env, NODE_ENV: 'production' })).toBe(false);
+    expect(isMockAuthAllowed({ ...env, RENDER_SERVICE_ID: 'render-123' })).toBe(false);
+    expect(isMockAuthAllowed({ ...env, DATA_STORE_MODE: 'firebase' })).toBe(false);
+    expect(isMockAuthAllowed({ ...env, DATABASE_URL: 'postgresql://unused' })).toBe(false);
+    expect(isMockAuthAllowed({ ...env, HOST: '0.0.0.0' })).toBe(false);
+    expect(isMockAuthAllowed({ ...env, PORT: '4000' })).toBe(false);
+    expect(isMockAuthAllowed({ ...env, APP_URL: 'http://localhost:4001' })).toBe(false);
+    expect(isMockAuthAllowed({ ...env, GLOBY_PASSWORD_RESET_TOKENS_FILE: undefined })).toBe(false);
+    expect(isMockAuthAllowed({ ...env, RESEND_API_KEY: 'configured' })).toBe(false);
+    expect(isMockAuthAllowed({ ...env, JWT_ACCESS_SECRET: 'weak-secret' })).toBe(false);
+    expect(isMockAuthAllowed({ ...env, JWT_ACCESS_SECRET: 'A'.repeat(48) })).toBe(false);
+    expect(isMockAuthAllowed({ ...env, JWT_REFRESH_SECRET: 'B'.repeat(48) })).toBe(false);
+    expect(isMockAuthAllowed({ ...env, JWT_REFRESH_SECRET: env.JWT_ACCESS_SECRET })).toBe(false);
+  });
+
+  test('limits fallback authentication to loopback development or fully isolated QA', () => {
+    expect(isDevelopmentFallbackAuthAllowed({ NODE_ENV: 'development' })).toBe(true);
+    expect(isDevelopmentFallbackAuthAllowed({ NODE_ENV: 'development', HOST: '0.0.0.0' })).toBe(false);
+    expect(isDevelopmentFallbackAuthAllowed({ NODE_ENV: 'production' })).toBe(false);
+    expect(isDevelopmentFallbackAuthAllowed({ NODE_ENV: 'development', RENDER_SERVICE_ID: 'render-123' })).toBe(false);
+    expect(isDevelopmentFallbackAuthAllowed({ NODE_ENV: 'test' })).toBe(false);
+    expect(isDevelopmentFallbackAuthAllowed({
+      NODE_ENV: 'test',
+      GLOBY_SCHOOLS_FILE: path.join(qaHome, 'schools.json'),
+      GLOBY_AUDIT_FILE: path.join(qaHome, 'audit-logs.json'),
+    })).toBe(true);
+
+    const qaEnv = createQaEnv(qaHome);
+    expect(isDevelopmentFallbackAuthAllowed(qaEnv)).toBe(true);
+    expect(isDevelopmentFallbackAuthAllowed({
+      ...qaEnv,
+      HOST: '0.0.0.0',
+    })).toBe(false);
+  });
+
   test.each([
     ['production runtime', (env) => { env.NODE_ENV = 'production'; }],
+    ['non-loopback bind host', (env) => { env.HOST = '0.0.0.0'; }],
+    ['unexpected QA port', (env) => { env.PORT = '4000'; }],
+    ['unexpected public URL', (env) => { env.APP_URL = 'http://localhost:4001'; }],
     ['database connection', (env) => { env.DATABASE_URL = 'postgresql://not-used'; }],
     ['Firebase credentials', (env) => { env.FIREBASE_PRIVATE_KEY = 'not-a-real-key'; }],
     ['external payment provider', (env) => { env.PAYSTACK_SECRET_KEY = 'not-a-real-key'; }],
@@ -53,7 +107,7 @@ describe('isolated QA configuration', () => {
     ['missing audit store', (env) => { delete env.GLOBY_AUDIT_FILE; }],
     ['audit store outside QA home', (env) => { env.GLOBY_AUDIT_FILE = path.join(os.tmpdir(), 'outside-audit-logs.json'); }],
     ['repository data directory', (env) => { env.GLOBY_QA_HOME = path.resolve(__dirname, '..', '..', '..'); }],
-    ['protected school store', (env) => { env.GLOBY_SCHOOLS_FILE = path.resolve(__dirname, '..', '..', 'data', 'schools.json'); }],
+    ['school store outside QA home', (env) => { env.GLOBY_SCHOOLS_FILE = path.join(os.tmpdir(), `outside-schools-${process.pid}.json`); }],
   ])('rejects unsafe %s configuration', (label, updateEnv) => {
     const env = createQaEnv(qaHome);
     updateEnv(env);

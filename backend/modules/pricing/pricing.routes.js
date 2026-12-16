@@ -16,7 +16,7 @@ router.post('/checkout', authMiddleware, roleGuard(['school_authority', 'school_
   try {
     const body = req.body || {};
     const schoolId = req.user?.tenantId;
-    const checkout = await paymentService.initializeCheckout({ ...body, schoolId, email: body.email || req.user?.email, callbackUrl: body.callbackUrl || getAppUrl() });
+    const checkout = await paymentService.initializeCheckout({ ...body, schoolId, email: body.email || req.user?.email, callbackUrl: getAppUrl() });
     return res.json({ status: 'ok', checkout });
   } catch (error) { return res.status(400).json({ status: 'error', message: error.message }); }
 });

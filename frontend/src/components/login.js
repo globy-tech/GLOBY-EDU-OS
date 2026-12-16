@@ -1,12 +1,21 @@
 // login.js
 // Login view templates for the GlobyEdu OS frontend.
 
+function escapeHtml(value) {
+  return String(value ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
 // Build the login screen HTML for a list of available tenants.
 export function createLoginView(schoolOptions = []) {
   const schoolHtml = schoolOptions
     .map(
       (school) =>
-        `<option value="${school.schoolId}">${school.name}</option>`
+        `<option value="${escapeHtml(school.schoolId)}">${escapeHtml(school.name)}</option>`
     )
     .join('');
 
@@ -73,9 +82,9 @@ export function createDashboardView(role, username, schoolName) {
     <section class="space-y-6">
       <div class="flex flex-col gap-4 lg:flex-row lg:items-center lg:justify-between">
         <div>
-          <p class="text-sm uppercase tracking-[0.2em] text-slate-400">${schoolName}</p>
-          <h1 class="text-3xl font-semibold text-slate-900">Welcome back, ${username}</h1>
-          <p class="mt-2 text-slate-600">You are signed in as <span class="font-medium text-slate-900">${roleText}</span>.</p>
+          <p class="text-sm uppercase tracking-[0.2em] text-slate-400">${escapeHtml(schoolName)}</p>
+          <h1 class="text-3xl font-semibold text-slate-900">Welcome back, ${escapeHtml(username)}</h1>
+          <p class="mt-2 text-slate-600">You are signed in as <span class="font-medium text-slate-900">${escapeHtml(roleText)}</span>.</p>
         </div>
         <button id="logout-button" class="btn-secondary">Sign out</button>
       </div>
@@ -86,7 +95,7 @@ export function createDashboardView(role, username, schoolName) {
         </article>
         <article class="card">
           <h2 class="text-xl font-semibold text-slate-900">Role summary</h2>
-          <p class="mt-3 text-slate-600">Your dashboard content will adjust for <strong>${role}</strong> access in the next phase.</p>
+          <p class="mt-3 text-slate-600">Your dashboard content will adjust for <strong>${escapeHtml(role)}</strong> access in the next phase.</p>
         </article>
       </div>
     </section>

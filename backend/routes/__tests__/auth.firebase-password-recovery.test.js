@@ -39,20 +39,24 @@ jest.mock('../../modules/audit/audit.service', () => ({
 
 const express = require('express');
 const authRouter = require('../auth');
+const authController = require('../../modules/auth/auth.controller');
 const authService = require('../../modules/auth/auth.service');
 const { sendEmail } = require('../../modules/auth/utils/email');
 
 let server;
 let baseUrl;
+let controllerBaseUrl;
 
 beforeAll(async () => {
   const app = express();
   app.use(express.json());
   app.use('/api/v1/auth', authRouter);
+  app.use('/api/v1/auth-controller', authController);
   await new Promise((resolve) => {
     server = app.listen(0, resolve);
   });
   baseUrl = `http://127.0.0.1:${server.address().port}/api/v1/auth`;
+  controllerBaseUrl = `http://127.0.0.1:${server.address().port}/api/v1/auth-controller`;
 });
 
 afterAll(async () => {
@@ -114,6 +118,25 @@ describe('Firebase mounted password recovery routes', () => {
     expect(await response.json()).toEqual({ status: 'ok' });
   });
 
+  test('rate limits repeated password recovery requests', async () => {
+    authService.forgotPassword.mockRejectedValue(new Error('mail delivery unavailable'));
+    let blockedResponse;
+
+    for (let attempt = 0; attempt < 9; attempt += 1) {
+      blockedResponse = await fetch(`${controllerBaseUrl}/forgot-password`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ email: 'rate-limit-recovery@example.test' }),
+      });
+    }
+
+    expect(blockedResponse.status).toBe(429);
+    expect(await blockedResponse.json()).toMatchObject({
+      status: 'error',
+      message: 'Too many recovery requests. Please try again later.',
+    });
+  });
+
   test('returns a safe client error for invalid or expired reset links', async () => {
     authService.resetPassword.mockRejectedValue(new Error('Invalid or expired token'));
 
@@ -125,6 +148,25 @@ describe('Firebase mounted password recovery routes', () => {
 
     expect(response.status).toBe(400);
     expect(await response.json()).toEqual({ status: 'error', message: 'Invalid or expired reset token.' });
+  });
+
+  test('rate limits repeated password reset attempts', async () => {
+    authService.resetPassword.mockRejectedValue(new Error('Invalid or expired token'));
+    let blockedResponse;
+
+    for (let attempt = 0; attempt < 9; attempt += 1) {
+      blockedResponse = await fetch(`${controllerBaseUrl}/reset-password`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ token: 'invalid-test-token', password: 'NewStrong!Pass2' }),
+      });
+    }
+
+    expect(blockedResponse.status).toBe(429);
+    expect(await blockedResponse.json()).toMatchObject({
+      status: 'error',
+      message: 'Too many password-reset attempts. Please try again later.',
+    });
   });
 
   test('requires an authenticated session and ignores a client-selected user ID', async () => {

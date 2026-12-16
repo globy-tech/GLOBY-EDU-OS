@@ -1,6 +1,7 @@
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
+const crypto = require('crypto');
 const { spawnSync } = require('child_process');
 
 const testDataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'globyedu-test-'));
@@ -13,6 +14,8 @@ const testDataFiles = {
 for (const [key, value] of Object.entries(testDataFiles)) {
   process.env[key] = value;
 }
+process.env.JWT_ACCESS_SECRET = crypto.randomBytes(48).toString('base64');
+process.env.JWT_REFRESH_SECRET = crypto.randomBytes(48).toString('base64');
 
 function cleanupTestData() {
   if (fs.existsSync(testDataDir)) {

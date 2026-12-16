@@ -238,7 +238,43 @@ function roleMatchesLoginType(user = {}, loginType = '') {
   if (type === 'teacher') return roles.includes('teacher');
   if (type === 'student') return roles.includes('student');
   if (['school', 'school_authority', 'school_head'].includes(type)) return roles.some((role) => ['school_authority', 'school_head'].includes(role));
-  return type === 'platform_admin' ? roles.includes('super_admin') : true;
+  return type === 'platform_admin' ? roles.includes('super_admin') : false;
+}
+
+function assertTenantAvailableForLogin(tenant) {
+  const legacyStatus = String(tenant.status || '').trim().toLowerCase();
+  const schoolStatus = String(tenant.schoolStatus || (['trial', 'expired'].includes(legacyStatus) ? 'active' : legacyStatus) || 'active').trim().toLowerCase();
+  const subscriptionStatus = String(tenant.subscriptionStatus || (!tenant.schoolStatus && ['trial', 'expired'].includes(legacyStatus) ? legacyStatus : 'active')).trim().toLowerCase();
+  const isTrialPlan = /trial/i.test(String(tenant.subscriptionPlan || ''));
+  const trialEndsAt = tenant.trialEndsAt ? new Date(tenant.trialEndsAt) : null;
+  const trialExpired = ['trial', 'expired'].includes(subscriptionStatus) &&
+    (subscriptionStatus === 'trial' || isTrialPlan) &&
+    trialEndsAt && !Number.isNaN(trialEndsAt.getTime()) && trialEndsAt.getTime() <= Date.now();
+  if (['suspended', 'inactive', 'blocked', 'disabled'].includes(schoolStatus) ||
+      ['suspended', 'inactive', 'blocked', 'disabled'].includes(subscriptionStatus) || trialExpired) {
+    throw new Error('School account is not active');
+  }
+}
+
+async function findUsersByFirebaseUid(uid) {
+  const normalizedUid = String(uid || '').trim();
+  if (!normalizedUid || !firebaseData.isFirebaseDataConfigured()) return [];
+
+  const users = firebaseData.getFirestore().collection('users');
+  const snapshots = await Promise.all(['firebaseUid', 'googleUid'].map((field) =>
+    users.where(field, '==', normalizedUid).get()
+  ));
+  const matches = new Map();
+  snapshots.forEach((snapshot, index) => {
+    const field = index === 0 ? 'firebaseUid' : 'googleUid';
+    snapshot.docs.forEach((doc) => {
+      const record = doc.data();
+      if (String(record[field] || '') === normalizedUid) {
+        matches.set(doc.id, { ...record, id: doc.id });
+      }
+    });
+  });
+  return Array.from(matches.values());
 }
 
 async function syncFirebaseClaims(user, uid, options = {}) {
@@ -270,18 +306,59 @@ async function findFirebaseUserForLogin(tenantId, decoded, options = {}) {
   const users = await firebaseCore.listBySchool('users', tenantId);
   const email = String(decoded.email || '').trim().toLowerCase();
   const identifier = String(options.identifier || '').trim();
-  const linked = users.find((candidate) => (candidate.firebaseUid === decoded.uid || candidate.googleUid === decoded.uid) && roleMatchesLoginType(candidate, options.loginType));
-  if (linked) return linked;
+  const globalUidMatches = await findUsersByFirebaseUid(decoded.uid);
+  const uidMatches = Array.from(new Map([
+    ...globalUidMatches,
+    ...users.filter((candidate) => candidate.firebaseUid === decoded.uid || candidate.googleUid === decoded.uid),
+  ].map((candidate) => [String(candidate.id), candidate])).values());
+  if (uidMatches.length > 1) {
+    throw new Error('This Google account is linked to multiple GlobyEdu accounts. Contact your administrator.');
+  }
+  if (uidMatches.length === 1) {
+    const linked = uidMatches[0];
+    const linkedTeacher = normalizeRoles(linked)
+      .some((role) => String(role).trim().toLowerCase() === 'teacher');
+    if (linkedTeacher &&
+        (String(linked.schoolId || linked.tenantId || '') !== String(tenantId) ||
+          String(linked.email || '').trim().toLowerCase() !== email)) {
+      throw new Error('Active teacher account not found in this school.');
+    }
+    if (!users.some((candidate) => String(candidate.id) === String(linked.id)) ||
+        String(linked.schoolId || linked.tenantId || '') !== String(tenantId) ||
+        !roleMatchesLoginType(linked, options.loginType) ||
+        String(linked.email || '').trim().toLowerCase() !== email) {
+      throw new Error('This Google account is not authorized for the selected school and role.');
+    }
+    if (linked.firebaseUid && linked.firebaseUid !== decoded.uid) {
+      throw new Error('This account uses a different Firebase sign-in identity.');
+    }
+    if (!linked.firebaseUid && linked.googleUid === decoded.uid) {
+      return firebaseCore.saveById('users', linked.id, { firebaseUid: decoded.uid }, true);
+    }
+    return linked;
+  }
 
-  const matched = users.find((candidate) => (
+  const matches = users.filter((candidate) => (
     roleMatchesLoginType(candidate, options.loginType) &&
     identifierMatchesUser(candidate, identifier) &&
-    String(candidate.email || '').trim().toLowerCase() === email
+    String(candidate.email || '').trim().toLowerCase() === email &&
+    String(candidate.schoolId || candidate.tenantId || '') === String(tenantId)
   ));
-  if (options.requireLinkedFirebaseUid === true) return null;
+  if (matches.length > 1) {
+    throw new Error('More than one account matches these Google sign-in details. Contact your administrator.');
+  }
+  const matched = matches[0];
   if (!matched) return null;
+  if (String(matched.status || '').trim().toLowerCase() !== 'active') {
+    throw new Error('User account is not active.');
+  }
   if (isPlatformAdminIdentity(matched)) {
     throw new Error('Platform administrators cannot be linked through tenant Firebase login.');
+  }
+  if (options.requireLinkedFirebaseUid === true || normalizeRoles(matched)
+    .some((role) => String(role).trim().toLowerCase() === 'teacher')) return null;
+  if ([matched.firebaseUid, matched.googleUid].filter(Boolean).some((linkedUid) => linkedUid !== decoded.uid)) {
+    throw new Error('This account uses a different sign-in identity. Use the existing sign-in method or contact your administrator.');
   }
   const linkedUser = await firebaseCore.saveById('users', matched.id, {
     firebaseUid: decoded.uid,
@@ -295,13 +372,57 @@ async function findFirebaseUserForLogin(tenantId, decoded, options = {}) {
 
 async function linkFirebaseIdentity(idToken, userId, tenantId) {
   if (!firebaseAdmin || !firebaseAdmin.isFirebaseConfigured()) throw new Error('Firebase authentication is not configured.');
-  const decoded = await firebaseAdmin.verifyIdToken(idToken);
+  const decoded = await firebaseAdmin.verifyIdToken(idToken, true);
   const user = await firebaseCore.getById('users', userId);
-  if (!decoded?.uid || !user || user.status !== 'active' || String(user.schoolId || user.tenantId) !== String(tenantId)) {
-    throw new Error('User account was not found in the requested tenant.');
+  const email = String(decoded?.email || '').trim().toLowerCase();
+  if (!decoded?.uid || decoded.email_verified !== true || !email || !user ||
+      user.status !== 'active' || String(user.schoolId || user.tenantId) !== String(tenantId) ||
+      String(user.email || '').trim().toLowerCase() !== email) {
+    throw new Error('A verified Google identity matching the active user account is required.');
+  }
+  if (typeof firebaseAdmin.getUser !== 'function') {
+    throw new Error('Firebase Auth provider verification is unavailable.');
+  }
+  const authUser = await firebaseAdmin.getUser(decoded.uid);
+  const googleProviderLinked = Array.isArray(authUser?.providerData) &&
+    authUser.providerData.some((provider) => provider.providerId === 'google.com');
+  if (!authUser || authUser.disabled || authUser.emailVerified !== true || !googleProviderLinked ||
+      String(authUser.email || '').trim().toLowerCase() !== email) {
+    throw new Error('A verified Google identity matching the active user account is required.');
   }
   if (isPlatformAdminIdentity(user)) {
     throw new Error('Platform administrators cannot link identities through a tenant account.');
+  }
+  const roles = normalizeRoles(user).map((role) => String(role).trim().toLowerCase());
+  if (roles.includes('student')) {
+    throw new Error('Student Google sign-in is unavailable.');
+  }
+  if (!roles.some((role) => ['school_authority', 'school_head', 'teacher'].includes(role))) {
+    throw new Error('This account role cannot link Google sign-in.');
+  }
+  if (roles.includes('teacher')) {
+    if (String(user.firebaseUid || '') !== String(decoded.uid) ||
+        user.passwordNeedsReset === true || user.emailVerified !== true ||
+        user.invitationStatus !== 'activated') {
+      throw new Error('Teacher Google sign-in requires an activated Firebase identity from the school invitation.');
+    }
+    const teacherRecords = await firebaseCore.listBySchool('teachers', tenantId);
+    const linkedTeacher = teacherRecords.find((record) => (
+      String(record.firebaseUid || '') === String(decoded.uid) &&
+      String(record.teacherId || '').trim().toLowerCase() === String(user.teacherId || '').trim().toLowerCase() &&
+      String(record.email || '').trim().toLowerCase() === email &&
+      String(record.status || '').trim().toLowerCase() === 'active'
+    ));
+    if (!linkedTeacher) {
+      throw new Error('An active, provisioned teacher account is required to connect Google.');
+    }
+  }
+  if ([user.firebaseUid, user.googleUid].filter(Boolean).some((linkedUid) => linkedUid !== decoded.uid)) {
+    throw new Error('This account already uses a different Firebase identity.');
+  }
+  const uidMatches = await findUsersByFirebaseUid(decoded.uid);
+  if (uidMatches.some((candidate) => String(candidate.id) !== String(user.id))) {
+    throw new Error('That Google account is already linked to another user.');
   }
   const users = await firebaseCore.listBySchool('users', tenantId);
   if (users.some((candidate) => candidate.id !== user.id && (candidate.firebaseUid === decoded.uid || candidate.googleUid === decoded.uid))) {
@@ -309,7 +430,7 @@ async function linkFirebaseIdentity(idToken, userId, tenantId) {
   }
   const linkedUser = await firebaseCore.saveById('users', user.id, {
     firebaseUid: decoded.uid,
-    googleEmail: String(decoded.email || '').trim().toLowerCase() || null,
+    googleEmail: email,
     authProvider: 'google.com',
   });
   await syncFirebaseClaims(linkedUser, decoded.uid);
@@ -317,21 +438,11 @@ async function linkFirebaseIdentity(idToken, userId, tenantId) {
 }
 
 async function login(tenantId, identifier, password, options = {}) {
+  let tenant = null;
   if (firebaseData.isFirebaseDataConfigured()) {
-    const tenant = await findTenantBySchoolId(tenantId);
+    tenant = await findTenantBySchoolId(tenantId);
     if (!tenant) throw new Error('Tenant not found');
-    const legacyStatus = String(tenant.status || '').trim().toLowerCase();
-    const schoolStatus = String(tenant.schoolStatus || (['trial', 'expired'].includes(legacyStatus) ? 'active' : legacyStatus) || 'active').trim().toLowerCase();
-    const subscriptionStatus = String(tenant.subscriptionStatus || (!tenant.schoolStatus && ['trial', 'expired'].includes(legacyStatus) ? legacyStatus : 'active')).trim().toLowerCase();
-    const isTrialPlan = /trial/i.test(String(tenant.subscriptionPlan || ''));
-    const trialEndsAt = tenant.trialEndsAt ? new Date(tenant.trialEndsAt) : null;
-    const trialExpired = ['trial', 'expired'].includes(subscriptionStatus) &&
-      (subscriptionStatus === 'trial' || isTrialPlan) &&
-      trialEndsAt && !Number.isNaN(trialEndsAt.getTime()) && trialEndsAt.getTime() <= Date.now();
-    if (['suspended', 'inactive', 'blocked', 'disabled'].includes(schoolStatus) ||
-        ['suspended', 'inactive', 'blocked', 'disabled'].includes(subscriptionStatus) || trialExpired) {
-      throw new Error('School account is not active');
-    }
+    assertTenantAvailableForLogin(tenant);
   }
 
   let user = await validateUserByEmail(tenantId, identifier, password);
@@ -360,7 +471,8 @@ async function login(tenantId, identifier, password, options = {}) {
   if (user.isVerified !== true) throw new Error('Email must be verified before signing in.');
   user.roles = normalizeRoles(user);
 
-  return createSessionForUser(user);
+  const session = await createSessionForUser(user);
+  return tenant ? { ...session, tenant } : session;
 }
 
 function createPlatformAdminLoginFailure(
@@ -503,30 +615,34 @@ async function loginWithFirebaseIdToken(idToken, tenantId, options = {}) {
   if (options.platformAdminMode === true) {
     throw new Error('Use the dedicated platform administrator login.');
   }
+  const loginType = String(options.loginType || '').trim().toLowerCase();
+  if (loginType && !['school', 'school_authority', 'school_head', 'teacher', 'student'].includes(loginType)) {
+    throw new Error('This role is not eligible for school Google sign-in.');
+  }
   if (!firebaseAdmin || !firebaseAdmin.isFirebaseConfigured()) {
     throw new Error('Firebase authentication is not configured.');
   }
 
   const decoded = await firebaseAdmin.verifyIdToken(idToken, true);
-  if (!decoded || !decoded.email) {
+  if (!decoded?.uid || !decoded.email) {
     throw new Error('Invalid Firebase ID token.');
+  }
+  if (loginType === 'student' && decoded.firebase?.sign_in_provider === 'google.com') {
+    throw new Error('Google sign-in is unavailable for Student accounts.');
   }
 
   const tenant = await findTenantBySchoolId(tenantId);
   if (!tenant) throw new Error('Tenant not found.');
-
-  if (options.loginType === 'teacher' && !decoded.uid) {
-    throw new Error('Invalid Firebase ID token.');
-  }
+  assertTenantAvailableForLogin(tenant);
 
   const firebaseMode = firebaseData.isFirebaseDataConfigured();
-  const teacherLogin = options.loginType === 'teacher';
+  const teacherLogin = loginType === 'teacher';
   let linkedTeacher = null;
+  if (decoded.email_verified !== true) {
+    throw new Error('Email must be verified before signing in.');
+  }
   if (teacherLogin && !firebaseMode) {
     throw new Error('Firebase-backed school authentication is required for teacher sign-in.');
-  }
-  if (firebaseMode && decoded.email_verified !== true) {
-    throw new Error('Email must be verified before signing in.');
   }
   let user = firebaseMode
     ? await findFirebaseUserForLogin(tenantId, decoded, {
@@ -536,6 +652,38 @@ async function loginWithFirebaseIdToken(idToken, tenantId, options = {}) {
     : await findUserByEmail(decoded.email);
   if (!user) {
     throw new Error('Google account not recognized. Contact your administrator.');
+  }
+  if (!firebaseMode && prisma && !prisma.__stub) {
+    const assignedRoles = await prisma.userRole.findMany({ where: { userId: user.id }, include: { role: true } });
+    user.roles = assignedRoles.map((entry) => entry.role.name);
+  }
+  const userSchoolId = firebaseMode
+    ? String(user.schoolId || user.tenantId || '')
+    : String(user.tenantId || '');
+  const expectedTenantId = firebaseMode ? String(tenantId) : String(tenant.id);
+  const userRoles = normalizeRoles(user);
+  if (decoded.firebase?.sign_in_provider === 'google.com' &&
+      userRoles.some((role) => String(role).trim().toLowerCase() === 'student')) {
+    throw new Error('Google sign-in is unavailable for Student accounts.');
+  }
+  if (String(user.status || '').trim().toLowerCase() !== 'active') {
+    if (userRoles.some((role) => String(role).trim().toLowerCase() === 'teacher')) {
+      throw new Error('Active teacher account not found in this school.');
+    }
+    throw new Error('User account is not active.');
+  }
+  if (userSchoolId !== expectedTenantId ||
+      String(user.email || '').trim().toLowerCase() !== String(decoded.email || '').trim().toLowerCase()) {
+    if (userRoles.some((role) => String(role).trim().toLowerCase() === 'teacher')) {
+      throw new Error('Active teacher account not found in this school.');
+    }
+    throw new Error('Google account is not authorized for the selected school and role.');
+  }
+  if (!userRoles.length || !roleMatchesLoginType(user, loginType)) {
+    throw new Error('Google account is not authorized for the selected school and role.');
+  }
+  if (userRoles.some((role) => String(role).trim().toLowerCase() === 'teacher') && !teacherLogin) {
+    throw new Error('Teacher Google sign-in requires the teacher role and an activated school account.');
   }
   if (user.passwordSyncPending === true) throw new Error('Password update is still being synchronized.');
   if (teacherLogin) {

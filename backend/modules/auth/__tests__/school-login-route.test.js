@@ -3,6 +3,7 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const bcrypt = require('bcrypt');
+const crypto = require('crypto');
 const { assertIsolatedQaConfiguration, EXTERNAL_SERVICE_VARIABLES } = require('../../../config/qa-config');
 
 const isolatedDataDirectory = fs.mkdtempSync(path.join(os.tmpdir(), 'globy-school-login-'));
@@ -13,12 +14,17 @@ const environmentKeys = [
   'USE_REAL_DATABASE',
   'RENDER_SERVICE_ID',
   'NODE_ENV',
+  'HOST',
+  'PORT',
+  'APP_URL',
   'DATA_STORE_MODE',
   'GLOBY_QA_MODE',
   'GLOBY_QA_HOME',
   'GLOBY_SCHOOLS_FILE',
   'GLOBY_AUDIT_FILE',
   'GLOBY_PASSWORD_RESET_TOKENS_FILE',
+  'JWT_ACCESS_SECRET',
+  'JWT_REFRESH_SECRET',
 ];
 const previousEnvironment = new Map(environmentKeys.map((key) => [key, process.env[key]]));
 EXTERNAL_SERVICE_VARIABLES.forEach((key) => { delete process.env[key]; });
@@ -30,6 +36,9 @@ const isolatedAuditFile = path.join(isolatedDataDirectory, 'audit-logs.json');
 fs.writeFileSync(isolatedSchoolsFile, JSON.stringify({ schools: [] }), 'utf8');
 fs.writeFileSync(isolatedAuditFile, JSON.stringify({ logs: [] }), 'utf8');
 process.env.NODE_ENV = 'test';
+process.env.HOST = '127.0.0.1';
+process.env.PORT = '4001';
+process.env.APP_URL = 'http://127.0.0.1:4001';
 process.env.DATA_STORE_MODE = 'json';
 process.env.GLOBY_QA_MODE = 'false';
 process.env.GLOBY_QA_HOME = isolatedDataDirectory;
@@ -41,6 +50,39 @@ const authRouter = require('../../../routes/auth');
 describe('school login route', () => {
   let app;
   let server;
+
+  test('real-database login reuses the tenant loaded by authentication', () => {
+    const routeSource = fs.readFileSync(path.join(__dirname, '../../../routes/auth.js'), 'utf8');
+    const serviceSource = fs.readFileSync(path.join(__dirname, '../auth.service.js'), 'utf8');
+
+    expect(routeSource).toContain('const tenant = session.tenant ||');
+    expect(serviceSource).toContain('return tenant ? { ...session, tenant } : session;');
+  });
+
+  test('blocks fallback login when configured to bind beyond loopback', async () => {
+    const originalHost = process.env.HOST;
+    process.env.HOST = '0.0.0.0';
+    try {
+      const response = await fetch(`http://127.0.0.1:${server.address().port}/api/v1/auth/school-login`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          schoolId: 'globy-school',
+          username: 'authority@globyedu.test',
+          password: 'Local-development-only-pass!42',
+        }),
+      });
+
+      expect(response.status).toBe(503);
+      expect(await response.json()).toMatchObject({
+        status: 'error',
+        message: 'Fallback authentication is unavailable in this environment.',
+      });
+    } finally {
+      if (originalHost === undefined) delete process.env.HOST;
+      else process.env.HOST = originalHost;
+    }
+  });
 
   beforeAll(async () => {
     app = express();
@@ -95,6 +137,8 @@ describe('school login route', () => {
     const originalSnapshot = global.__workspaceSnapshot;
     const password = 'Local-QA-only-pass!42';
     process.env.GLOBY_QA_MODE = 'true';
+    process.env.JWT_ACCESS_SECRET = crypto.randomBytes(48).toString('base64');
+    process.env.JWT_REFRESH_SECRET = crypto.randomBytes(48).toString('base64');
     assertIsolatedQaConfiguration(process.env, path.resolve(__dirname, '../../..'));
     global.__workspaceSnapshot = [{
       schoolId: 'QA-LOGIN-SCHOOL',

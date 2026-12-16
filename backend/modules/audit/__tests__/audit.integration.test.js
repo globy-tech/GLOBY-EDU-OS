@@ -38,6 +38,9 @@ fs.writeFileSync(isolatedSchoolsFile, JSON.stringify({ schools: [] }), 'utf8');
 fs.writeFileSync(isolatedAuditFile, JSON.stringify({ logs: [] }), 'utf8');
 assertIsolatedQaConfiguration({
   NODE_ENV: 'test',
+  HOST: '127.0.0.1',
+  PORT: '4001',
+  APP_URL: 'http://127.0.0.1:4001',
   DATA_STORE_MODE: 'json',
   GLOBY_QA_MODE: 'true',
   GLOBY_QA_HOME: isolatedDataDirectory,

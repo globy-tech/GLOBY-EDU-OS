@@ -701,6 +701,22 @@ function isTenantMatch(actor = {}, schoolId) {
   return !actorSchoolId || actorSchoolId === String(schoolId || '').trim();
 }
 
+function isPrismaTenantMatch(actor = {}, tenant = {}, schoolId = '') {
+  const actorTenantId = String(actor.tenantId || '').trim();
+  const actorSchoolId = String(actor.schoolId || '').trim();
+  return [
+    actorTenantId,
+    actorSchoolId,
+  ].some((identity) => (
+    identity &&
+    (
+      identity === String(tenant.id || '').trim() ||
+      identity === String(tenant.schoolId || '').trim() ||
+      identity === String(schoolId || '').trim()
+    )
+  ));
+}
+
 function getActorClassScope(school, actor = {}) {
   const teacher = [...(Array.isArray(school.teachers) ? school.teachers : []), ...(Array.isArray(school.users) ? school.users : [])]
     .find((entry) => {
@@ -1826,6 +1842,7 @@ function getStudentSchoolView(school, user = {}) {
     users: [],
     teachers: [],
     students: [],
+    admissions: [],
     student: sanitizedStudent,
     profile: sanitizedStudent,
     classes: studentClasses,
@@ -2780,6 +2797,7 @@ function getTeacherSchoolView(school, user = {}) {
     teachers: teacher ? [sanitizeTeacherRecord(teacher)] : [],
     classes,
     students: students.map(sanitizeTeacherRecord),
+    admissions: [],
     attendanceRecords,
     schoolLocalDate,
     schoolCalendarEvents: (Array.isArray(school.events) ? school.events : [])
@@ -3715,6 +3733,54 @@ async function getEntities(schoolId, entityType, query = {}, actor = {}) {
   return paginate(safeItems, page, pageSize);
 }
 
+async function getAcademicDashboardData(schoolId, actor = {}, tenant = null, tenantComplete = false) {
+  let school;
+  if (tenantComplete && tenant) {
+    school = tenant;
+  } else if (firebaseCore.isFirebaseCoreMode()) {
+    school = await firebaseCore.getSchoolAggregate(schoolId);
+  } else if (prisma && prisma.__stub) {
+    school = findSchoolBySchoolId(loadSchoolData(), schoolId);
+  } else {
+    school = await loadTenantWithRelations(schoolId);
+  }
+  if (!school) throw new Error('School not found');
+
+  ensureSchoolEntities(school);
+  const entityTypes = [
+    'academic-years',
+    'terms',
+    'semesters',
+    'departments',
+    'streams',
+    'subjects',
+    'classes',
+  ];
+  const academicRecords = entityTypes.flatMap((entityType) => {
+    const field = normalizeEntityType(entityType);
+    const items = Array.isArray(school[field]) ? school[field] : [];
+    const scoped = applyActorEntityScope(school, field, items, actor, schoolId);
+    return paginate(buildSearchFilter(scoped, '', ''), 1, 100).items.map((item) => ({
+      recordType: entityType,
+      name: item.name || item.label || item.fullName || item.title || item.className || item.grade || item.classId || item.id || '',
+      description: item.description || item.code || '',
+      status: item.status || 'active',
+    }));
+  });
+
+  return {
+    school: {
+      schoolId: school.schoolId || schoolId,
+      name: school.name || '',
+      status: school.status,
+      schoolStatus: school.schoolStatus,
+      subscriptionStatus: school.subscriptionStatus,
+      timezone: school.timezone,
+      academicRecords,
+    },
+  };
+}
+
 async function searchEntities(schoolId, query, scope = '') {
   if (prisma && prisma.__stub) {
     const schools = loadSchoolData();
@@ -4171,7 +4237,9 @@ async function createEntityUnlocked(schoolId, entityType, payload, actor = {}) {
 
   const tenant = await prisma.tenant.findUnique({ where: { schoolId } });
   if (!tenant) throw new Error('School not found');
-
+  if (!actorRoles.includes('super_admin') && !isPrismaTenantMatch(actor, tenant, schoolId)) {
+    throw new Error('Tenant mismatch');
+  }
   if (field === 'classes') {
     const classes = await prisma.class.findMany({ where: { tenantId: tenant.id } });
     assertUniqueClassIdentity({ ...tenant, classes }, payload);
@@ -4268,6 +4336,9 @@ async function updateEntityUnlocked(schoolId, entityType, entityId, updates, act
     throw new Error('Unsupported entity type');
   }
   updates = sanitizeProfilePhotoPayload(field, updates);
+  updates = { ...updates };
+  delete updates.tenantId;
+  delete updates.schoolId;
 
   const actorRoles = getUserRoleList(actor);
   const hasExplicitActorRole = actorRoles.length > 0;
@@ -4622,6 +4693,9 @@ async function updateEntityUnlocked(schoolId, entityType, entityId, updates, act
 
   const tenant = await prisma.tenant.findUnique({ where: { schoolId } });
   if (!tenant) throw new Error('School not found');
+  if (!getUserRoleList(actor).includes('super_admin') && !isPrismaTenantMatch(actor, tenant, schoolId)) {
+    throw new Error('Tenant mismatch');
+  }
 
   if (field === 'teachers' || field === 'students') {
     const roleName = field === 'teachers' ? 'teacher' : 'student';
@@ -4805,7 +4879,16 @@ async function updateEntityUnlocked(schoolId, entityType, entityId, updates, act
     delete updates.classTeacher;
     delete updates.academicYear;
   }
-  return prisma[model].update({ where: { id: existing.id }, data: updates });
+  const updateResult = await prisma[model].updateMany({
+    where: { id: existing.id, tenantId: tenant.id },
+    data: updates,
+  });
+  if (updateResult?.count === 0) {
+    throw new Error('Entity not found');
+  }
+  return prisma[model].findFirst({
+    where: { id: existing.id, tenantId: tenant.id },
+  }).then((record) => record || { ...existing, ...updates });
 }
 
 function updateEntity(schoolId, entityType, entityId, updates, actor = {}) {
@@ -5345,10 +5428,14 @@ async function archiveSchoolClass(schoolId, entityId, actor, actorRoles, reason 
 
   const tenant = await prisma.tenant.findUnique({ where: { schoolId } });
   if (!tenant || classRecord.tenantId !== tenant.id) throw new Error('Tenant mismatch');
-  return prisma.class.update({
-    where: { id: classRecord.id },
+  const archiveResult = await prisma.class.updateMany({
+    where: { id: classRecord.id, tenantId: tenant.id },
     data: { status: 'archived' },
   });
+  if (archiveResult?.count === 0) throw new Error('Entity not found');
+  return prisma.class.findFirst({
+    where: { id: classRecord.id, tenantId: tenant.id },
+  }).then((record) => record || { ...classRecord, status: 'archived' });
 }
 
 function assertArchivedRecordManagementAccess(actor, schoolId) {
@@ -5688,7 +5775,12 @@ async function permanentlyDeleteArchivedClass(schoolId, entityId, actor, confirm
   if (enrollmentCount || admissionCount) {
     throw new Error('This class has student, staff, or historical records and cannot be permanently deleted.');
   }
-  await prisma.class.delete({ where: { id: classRecord.id } });
+  const deleteResult = await prisma.class.deleteMany({
+    where: { id: classRecord.id, tenantId: tenant.id, status: 'archived' },
+  });
+  if (deleteResult?.count === 0) {
+    throw new Error('Only archived classes can be permanently deleted.');
+  }
   return { classId: identifier, permanentlyDeleted: true };
 }
 
@@ -5774,6 +5866,9 @@ async function deleteEntityUnlocked(schoolId, entityType, entityId, actor = {}, 
 
   const tenant = await prisma.tenant.findUnique({ where: { schoolId } });
   if (!tenant) throw new Error('School not found');
+  if (!actorRoles.includes('super_admin') && !isPrismaTenantMatch(actor, tenant, schoolId)) {
+    throw new Error('Tenant mismatch');
+  }
   if (['students', 'teachers'].includes(field) && !actorRoles.includes('super_admin') && tenant.id !== actor.tenantId) {
     throw new Error('Tenant mismatch');
   }
@@ -5805,10 +5900,29 @@ async function deleteEntityUnlocked(schoolId, entityType, entityId, actor = {}, 
   }
 
   if (['departments','streams','subjects','academicYears','terms','semesters','classes'].includes(field)) {
-    return prisma[model].update({ where: { id: entityId }, data: { status: 'archived' } });
+    const existing = await prisma[model].findFirst({
+      where: { id: entityId, tenantId: tenant.id },
+    });
+    if (!existing) throw new Error('Entity not found');
+    const archiveResult = await prisma[model].updateMany({
+      where: { id: existing.id, tenantId: tenant.id },
+      data: { status: 'archived' },
+    });
+    if (archiveResult?.count === 0) throw new Error('Entity not found');
+    return prisma[model].findFirst({
+      where: { id: existing.id, tenantId: tenant.id },
+    }).then((record) => record || { ...existing, status: 'archived' });
   }
 
-  return prisma[model].delete({ where: { id: entityId } });
+  const existing = await prisma[model].findFirst({
+    where: { id: entityId, tenantId: tenant.id },
+  });
+  if (!existing) throw new Error('Entity not found');
+  const deleteResult = await prisma[model].deleteMany({
+    where: { id: existing.id, tenantId: tenant.id },
+  });
+  if (deleteResult?.count === 0) throw new Error('Entity not found');
+  return existing;
 }
 
 function deleteEntity(schoolId, entityType, entityId, actor = {}, options = {}) {
@@ -6885,6 +6999,7 @@ module.exports = {
   listLessonsForStudent,
   updateLesson,
   getEntities,
+  getAcademicDashboardData,
   createEntity,
   updateEntity,
   requestStudentDeletion,

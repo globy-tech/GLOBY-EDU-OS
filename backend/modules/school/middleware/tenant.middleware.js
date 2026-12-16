@@ -75,6 +75,7 @@ async function tenantMiddleware(req, res, next) {
         return denySchoolAccess(res, resolved);
       }
       req.tenant = resolved;
+      req.tenantComplete = true;
       return next();
     }
 
@@ -93,6 +94,7 @@ async function tenantMiddleware(req, res, next) {
         return denySchoolAccess(res, resolved);
       }
       req.tenant = resolved;
+      req.tenantComplete = true;
       return next();
     }
 
