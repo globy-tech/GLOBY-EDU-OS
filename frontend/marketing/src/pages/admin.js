@@ -1288,7 +1288,7 @@ export function attachAdminSectionHandlers(section) {
             
             const status = form.querySelector('[data-ai-status]');
             if (status) {
-              status.innerHTML = `✗ Connection failed: ${error.message}`;
+              status.textContent = `✗ Connection failed: ${error.message}`;
               status.classList.remove('hidden', 'border-emerald-100', 'bg-emerald-50', 'text-emerald-800');
               status.classList.add('border-rose-100', 'bg-rose-50', 'text-rose-800');
               setTimeout(() => status.classList.add('hidden'), 3000);

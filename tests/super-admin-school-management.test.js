@@ -170,7 +170,9 @@ describe('Super Admin school directory filters', () => {
     const mainSource = fs.readFileSync(path.join(__dirname, '..', 'frontend', 'marketing', 'src', 'main.js'), 'utf8');
     const adminSource = fs.readFileSync(path.join(__dirname, '..', 'frontend', 'marketing', 'src', 'pages', 'admin.js'), 'utf8');
 
-    expect(mainSource).toContain("section === 'archived-schools' ? fetchArchivedAdminSchools(token) : fetchAdminSchoolList(token)");
+    expect(mainSource).toContain("needsSchoolList ? fetchAdminSchoolList(token) : Promise.resolve(null)");
+    expect(mainSource).toContain("needsArchivedSchools ? fetchArchivedAdminSchools(token) : Promise.resolve(null)");
+    expect(mainSource).toContain("const activeSchoolListResult = archivedSchoolListResult || schoolListResult;");
     expect(mainSource).toContain("'#archived-school-directory-rows [data-archived-school-row]'");
     expect(mainSource).toContain("'archived-school-search-input'");
     expect(adminSource).toContain('if (normalizedSection === \'archived-schools\') return renderArchivedSchools(schools);');

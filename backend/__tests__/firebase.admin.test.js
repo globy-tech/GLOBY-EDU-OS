@@ -24,16 +24,26 @@ jest.mock('firebase-admin/firestore', () => ({ getFirestore: jest.fn(() => ({}))
 jest.mock('firebase-admin/storage', () => ({ getStorage: jest.fn(() => ({})) }));
 
 const projectIdEnvironmentKeys = ['FIREBASE_PROJECT_ID', 'GCLOUD_PROJECT', 'GOOGLE_CLOUD_PROJECT'];
+const publicClientEnvironmentKeys = [
+  'FIREBASE_API_KEY',
+  'FIREBASE_AUTH_DOMAIN',
+  'FIREBASE_APP_ID',
+];
 let originalProjectIdEnvironment = {};
+let originalPublicClientEnvironment = {};
 
 describe('firebase admin ADC configuration', () => {
   beforeEach(() => {
     originalProjectIdEnvironment = Object.fromEntries(
       projectIdEnvironmentKeys.map((key) => [key, process.env[key]]),
     );
+    originalPublicClientEnvironment = Object.fromEntries(
+      publicClientEnvironmentKeys.map((key) => [key, process.env[key]]),
+    );
     process.env.NODE_ENV = 'test';
     delete process.env.FIREBASE_CLIENT_EMAIL;
     delete process.env.FIREBASE_PRIVATE_KEY;
+    for (const key of publicClientEnvironmentKeys) delete process.env[key];
     delete process.env.RENDER_SERVICE_ID;
     delete process.env.DATA_STORE_MODE;
     delete process.env.GLOBY_QA_MODE;
@@ -51,6 +61,13 @@ describe('firebase admin ADC configuration', () => {
         delete process.env[key];
       } else {
         process.env[key] = originalProjectIdEnvironment[key];
+      }
+    }
+    for (const key of publicClientEnvironmentKeys) {
+      if (originalPublicClientEnvironment[key] === undefined) {
+        delete process.env[key];
+      } else {
+        process.env[key] = originalPublicClientEnvironment[key];
       }
     }
     delete process.env.DATA_STORE_MODE;
@@ -194,6 +211,44 @@ describe('firebase admin ADC configuration', () => {
     expect(adminLib.__mockApplicationDefault).not.toHaveBeenCalled();
   });
 
+  test('requires an explicit Firebase project in non-production Firebase data mode', () => {
+    process.env.NODE_ENV = 'development';
+    process.env.DATA_STORE_MODE = 'firebase';
+    delete process.env.FIREBASE_PROJECT_ID;
+    delete process.env.GCLOUD_PROJECT;
+    delete process.env.GOOGLE_CLOUD_PROJECT;
+    const firebaseAdmin = require('../firebase.admin');
+
+    expect(() => firebaseAdmin.assertFirebaseConfiguration()).toThrow(/explicit FIREBASE_PROJECT_ID/i);
+  });
+
+  test('requires Firebase Admin credentials in non-production Firebase data mode', () => {
+    process.env.NODE_ENV = 'development';
+    process.env.DATA_STORE_MODE = 'firebase';
+    process.env.FIREBASE_PROJECT_ID = 'demo-test-project';
+    delete process.env.FIREBASE_CLIENT_EMAIL;
+    delete process.env.FIREBASE_PRIVATE_KEY;
+    delete process.env.GOOGLE_APPLICATION_CREDENTIALS;
+    delete process.env.GCLOUD_PROJECT;
+    delete process.env.GOOGLE_CLOUD_PROJECT;
+    const firebaseAdmin = require('../firebase.admin');
+
+    expect(() => firebaseAdmin.assertFirebaseConfiguration()).toThrow(/Firebase Admin credentials/i);
+  });
+
+  test('requires public client configuration in non-production Firebase data mode', () => {
+    process.env.NODE_ENV = 'development';
+    process.env.DATA_STORE_MODE = 'firebase';
+    process.env.FIREBASE_PROJECT_ID = 'demo-test-project';
+    process.env.FIREBASE_CLIENT_EMAIL = 'service@example.iam.gserviceaccount.com';
+    process.env.FIREBASE_PRIVATE_KEY = '-----BEGIN PRIVATE KEY----- test -----END PRIVATE KEY-----';
+    const firebaseAdmin = require('../firebase.admin');
+
+    expect(() => firebaseAdmin.assertFirebaseConfiguration()).toThrow(
+      /Firebase web configuration is incomplete: FIREBASE_API_KEY, FIREBASE_AUTH_DOMAIN, FIREBASE_APP_ID/,
+    );
+  });
+
   test('requires explicit Firebase project and credentials in production Firebase mode', () => {
     process.env.NODE_ENV = 'production';
     process.env.DATA_STORE_MODE = 'firebase';
@@ -204,6 +259,46 @@ describe('firebase admin ADC configuration', () => {
     const firebaseAdmin = require('../firebase.admin');
 
     expect(() => firebaseAdmin.assertFirebaseConfiguration()).toThrow(/FIREBASE_PROJECT_ID is required/);
+  });
+
+  test.each([
+    'FIREBASE_API_KEY',
+    'FIREBASE_AUTH_DOMAIN',
+    'FIREBASE_PROJECT_ID',
+    'FIREBASE_APP_ID',
+  ])('requires complete public Firebase client configuration when %s is missing', (missing) => {
+    process.env.NODE_ENV = 'production';
+    process.env.DATA_STORE_MODE = 'firebase';
+    process.env.FIREBASE_PROJECT_ID = 'demo-project';
+    process.env.FIREBASE_CLIENT_EMAIL = 'service@example.iam.gserviceaccount.com';
+    process.env.FIREBASE_PRIVATE_KEY = '-----BEGIN PRIVATE KEY----- test -----END PRIVATE KEY-----';
+    process.env.FIREBASE_API_KEY = 'test-public-api-key';
+    process.env.FIREBASE_AUTH_DOMAIN = 'demo-project.firebaseapp.com';
+    process.env.FIREBASE_APP_ID = 'test-public-app-id';
+    if (missing === 'FIREBASE_PROJECT_ID') process.env.GCLOUD_PROJECT = 'demo-project';
+    delete process.env[missing];
+    const firebaseAdmin = require('../firebase.admin');
+
+    expect(() => firebaseAdmin.assertFirebaseConfiguration()).toThrow(
+      new RegExp(`Firebase web configuration is incomplete: ${missing}`),
+    );
+    expect(firebaseAdmin.getFirebaseConfigurationStatus().publicClientMissingFields).toContain(missing);
+  });
+
+  test('accepts complete public Firebase client configuration without requiring optional web fields', () => {
+    process.env.NODE_ENV = 'production';
+    process.env.DATA_STORE_MODE = 'firebase';
+    process.env.FIREBASE_PROJECT_ID = 'demo-project';
+    process.env.FIREBASE_CLIENT_EMAIL = 'service@example.iam.gserviceaccount.com';
+    process.env.FIREBASE_PRIVATE_KEY = '-----BEGIN PRIVATE KEY----- test -----END PRIVATE KEY-----';
+    process.env.FIREBASE_API_KEY = 'test-public-api-key';
+    process.env.FIREBASE_AUTH_DOMAIN = 'demo-project.firebaseapp.com';
+    process.env.FIREBASE_APP_ID = 'test-public-app-id';
+    const firebaseAdmin = require('../firebase.admin');
+
+    expect(() => firebaseAdmin.assertFirebaseConfiguration()).not.toThrow();
+    expect(firebaseAdmin.getFirebaseConfigurationStatus().publicClientConfigured).toBe(true);
+    expect(firebaseAdmin.getFirebaseConfigurationStatus().publicClientMissingFields).toEqual([]);
   });
 
   test('requires Firebase datastore mode in production even when Admin credentials exist', () => {

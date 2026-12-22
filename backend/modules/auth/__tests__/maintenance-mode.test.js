@@ -40,10 +40,18 @@ jest.mock('../utils/token', () => ({
   verifyAccessToken: jest.fn(),
 }));
 jest.mock('../../audit/audit.service', () => ({ recordAuditEvent: jest.fn(async () => null) }));
+jest.mock('../../platform-admin/platform-admin.service', () => ({
+  listPlatformAdmins: jest.fn(),
+  createPlatformAdmin: jest.fn(),
+  updatePlatformAdmin: jest.fn(),
+  removePlatformAdmin: jest.fn(),
+  resetPlatformAdminPassword: jest.fn(),
+}));
 
 const firebaseCore = require('../../../firebase.core');
 const authMiddleware = require('../middleware/auth.middleware');
 const { verifyAccessToken } = require('../utils/token');
+const platformAdminService = require('../../platform-admin/platform-admin.service');
 const express = require('express');
 const platformAdminRoutes = require('../../platform-admin/platform-admin.routes');
 
@@ -75,6 +83,7 @@ function seedAuthUser({ roles = ['teacher'], platformAdmin = false, tenantId = '
 
 let server;
 let platformAdminUrl;
+let platformAdminBaseUrl;
 
 beforeAll(async () => {
   const app = express();
@@ -83,7 +92,8 @@ beforeAll(async () => {
   await new Promise((resolve) => {
     server = app.listen(0, resolve);
   });
-  platformAdminUrl = `http://127.0.0.1:${server.address().port}/api/v1/platform-admins/maintenance`;
+  platformAdminBaseUrl = `http://127.0.0.1:${server.address().port}/api/v1/platform-admins`;
+  platformAdminUrl = `${platformAdminBaseUrl}/maintenance`;
 });
 
 afterAll(async () => {
@@ -152,6 +162,24 @@ describe('server-enforced maintenance mode', () => {
     expect(writeResponse.status).toBe(200);
     expect(await writeResponse.json()).toEqual({ status: 'ok', maintenanceMode: false });
     expect(await firebaseCore.getMaintenanceMode()).toBe(false);
+  });
+
+  test('sanitizes platform-admin list failures', async () => {
+    seedAuthUser({ roles: ['super_admin'], platformAdmin: true, tenantId: null, userId: 'super-admin-1' });
+    verifyAccessToken.mockReturnValue({ userId: 'super-admin-1', tenantId: null, sessionId: 'session-1', roles: ['super_admin'] });
+    platformAdminService.listPlatformAdmins.mockRejectedValueOnce(new Error('INTERNAL_DATABASE_DETAIL'));
+
+    const response = await fetch(platformAdminBaseUrl, {
+      headers: { Authorization: 'Bearer app-token' },
+    });
+    const body = await response.json();
+
+    expect(response.status).toBe(500);
+    expect(body).toEqual({
+      status: 'error',
+      message: 'Unable to load platform administrators.',
+    });
+    expect(JSON.stringify(body)).not.toContain('INTERNAL_DATABASE_DETAIL');
   });
 
   test('allows normal users through when maintenance is disabled', async () => {

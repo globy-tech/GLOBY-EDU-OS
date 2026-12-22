@@ -59,7 +59,7 @@ export function LoginPage() {
                 <span>Keep me signed in on this device.</span>
               </label>
               <div class="flex items-center gap-3">
-                <button type="button" id="google-signin" class="inline-flex items-center justify-center rounded-full border border-slate-200 bg-white px-5 py-3 text-sm font-semibold text-slate-500 transition hover:bg-slate-50">Google Sign In</button>
+                <button type="button" id="google-signin" aria-label="Sign in with Google" class="hidden items-center justify-center rounded-full border border-slate-200 bg-white px-5 py-3 text-sm font-semibold text-slate-500 transition hover:bg-slate-50 focus:outline-none focus:ring-2 focus:ring-sky-200 disabled:cursor-not-allowed disabled:opacity-50">Google Sign In</button>
                 <a href="#/forgot" id="forgot-password-link" class="text-sm font-semibold text-sky-600 transition hover:text-sky-700">Forgot password?</a>
               </div>
             </div>

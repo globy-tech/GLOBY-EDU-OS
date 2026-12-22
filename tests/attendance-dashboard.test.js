@@ -16,8 +16,13 @@ describe('attendance dashboard experience', () => {
     expect(source).toContain('Students who came');
     expect(source).toContain('Students absent');
 
-    const authorityAttendance = source.match(/attendance: `\s*<div class="space-y-6">([\s\S]*?)\n\s*exams:/)?.[1];
+    const attendanceStart = source.indexOf('attendance: () => `');
+    const attendanceEnd = source.indexOf('calendar: () => `', attendanceStart);
+    const authorityAttendance = attendanceStart >= 0 && attendanceEnd > attendanceStart
+      ? source.slice(attendanceStart, attendanceEnd)
+      : '';
     expect(authorityAttendance).toBeTruthy();
+    expect(authorityAttendance).toContain('attendance: () => `');
     expect(authorityAttendance).not.toContain('data-school-attendance-load');
     expect(authorityAttendance).not.toContain('school-attendance-roster');
     expect(authorityAttendance).not.toContain('school-attendance-save');
@@ -53,7 +58,9 @@ describe('attendance dashboard experience', () => {
     const source = fs.readFileSync(path.join(__dirname, '..', 'frontend', 'marketing', 'src', 'pages', 'school-dashboard.js'), 'utf8');
     const apiSource = fs.readFileSync(path.join(__dirname, '..', 'frontend', 'marketing', 'src', 'api', 'school.js'), 'utf8');
 
-    expect(source).toContain("activity: `");
+    expect(source).toContain('activity: () => `');
+    expect(source).toContain('teacherActivity: () => `');
+    expect(source).toContain("if (section === 'activity')");
     expect(source).toContain('Dated school activity log');
     expect(source).toContain("'teacher.attendance.updated': 'Attendance records updated'");
     expect(source).toContain("'teacher.marks.updated': 'Student marks updated'");

@@ -5,6 +5,7 @@ jest.mock('../../../config/prisma.client', () => ({
     findFirst: jest.fn(),
     findMany: jest.fn(),
     update: jest.fn(),
+    updateMany: jest.fn(),
   },
   user: {
     findFirst: jest.fn(),
@@ -134,6 +135,12 @@ beforeEach(() => {
     const classRecord = tenantRecord.classes.find((entry) => entry.id === where.id);
     Object.assign(classRecord, data);
     return classRecord;
+  });
+  prisma.class.updateMany.mockImplementation(async ({ where, data }) => {
+    const classRecord = tenantRecord.classes.find((entry) => entry.id === where.id && entry.tenantId === where.tenantId);
+    if (!classRecord) return { count: 0 };
+    Object.assign(classRecord, data);
+    return { count: 1 };
   });
   prisma.user.findFirst.mockImplementation(async ({ where }) => {
     const identifiers = where.OR || [];

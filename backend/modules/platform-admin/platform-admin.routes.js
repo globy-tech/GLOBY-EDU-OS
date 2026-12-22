@@ -64,7 +64,7 @@ router.get('/', async (req, res) => {
     const admins = await platformAdminService.listPlatformAdmins(search);
     return res.json({ status: 'ok', platformAdmins: admins });
   } catch (err) {
-    return res.status(500).json({ status: 'error', message: err.message });
+    return res.status(500).json({ status: 'error', message: 'Unable to load platform administrators.' });
   }
 });
 
