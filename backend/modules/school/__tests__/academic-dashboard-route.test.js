@@ -185,9 +185,9 @@ describe('compact Academic dashboard endpoint', () => {
     expect(res.json).toHaveBeenCalledWith(expect.objectContaining({ status: 'error' }));
   });
 
-  test('rejects cross-school requests before loading Academic data', async () => {
+  test.each(['school_authority', 'teacher'])('rejects cross-school %s requests before loading Academic data', async (role) => {
     const loadAcademicData = jest.spyOn(schoolService, 'getAcademicDashboardData');
-    const res = await dispatch('/:schoolId/academic-dashboard', createRequest('school_authority', OTHER_SCHOOL_ID));
+    const res = await dispatch('/:schoolId/academic-dashboard', createRequest(role, OTHER_SCHOOL_ID));
 
     expect(res.status).toHaveBeenCalledWith(403);
     expect(res.json).toHaveBeenCalledWith(expect.objectContaining({ message: 'Tenant mismatch' }));

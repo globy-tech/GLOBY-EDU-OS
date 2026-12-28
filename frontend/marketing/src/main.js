@@ -34,10 +34,13 @@ const LANDING_ROUTES = ['home', 'features', 'solutions', 'pricing', 'about', 'co
 const SESSION_LIMIT = 2;
 const PWA_STATUS_ID = 'globyedu-pwa-status';
 const PROFILE_PHOTO_URL_CACHE_DURATION_MS = 50 * 60 * 1000;
+const SCHOOL_ACCESS_VERIFICATION_TTL_MS = 60 * 1000;
 const refreshedProfilePhotoUrls = new Map();
 let schoolDashboardModulePromise = null;
 let adminModulePromise = null;
 let platformAdminModulePromise = null;
+let schoolAccessVerificationCache = null;
+const schoolAccessVerificationRequests = new Map();
 
 function loadSchoolDashboardModule() {
   if (!schoolDashboardModulePromise) {
@@ -197,7 +200,8 @@ function matchesValidatedSchoolContext(context, schoolId, token, role, navigatio
     getAccessToken() === token &&
     getUserRole() === role &&
     (!accessTokenExpiresAt || accessTokenExpiresAt > Date.now()) &&
-    (!sessionExpiresAt || sessionExpiresAt > Date.now())
+    (!sessionExpiresAt || sessionExpiresAt > Date.now()) &&
+    (!context.verifiedUntil || context.verifiedUntil > Date.now())
   );
 }
 
@@ -219,10 +223,19 @@ function renderSchoolAccessUnavailablePage() {
         <h1 class="mt-4 text-3xl font-semibold text-slate-900">Unable to verify access</h1>
         <p class="mt-4 text-slate-600">Your school access could not be verified. Please try again.</p>
         <button type="button" data-school-access-retry class="mt-8 rounded-full bg-slate-900 px-5 py-3 text-sm font-semibold text-white">Try again</button>
+        <a href="#/login" class="ml-4 text-sm font-semibold text-sky-700 underline">Sign in again</a>
       </section>
     </main>
   `;
-  root.querySelector('[data-school-access-retry]')?.addEventListener('click', () => window.location.reload());
+  root.querySelector('[data-school-access-retry]')?.addEventListener('click', () => {
+    clearSchoolAccessVerificationCache();
+    void route();
+  });
+}
+
+function clearSchoolAccessVerificationCache() {
+  schoolAccessVerificationCache = null;
+  schoolAccessVerificationRequests.clear();
 }
 
 async function ensureSchoolAccessIsActive(navigationId = routeGeneration, section = 'overview') {
@@ -235,21 +248,61 @@ async function ensureSchoolAccessIsActive(navigationId = routeGeneration, sectio
   if (!['school_authority', 'teacher', 'student'].includes(role)) return null;
   if (!schoolId || !token) return { blocked: true };
 
-  renderSchoolAccessCheckingPage();
+  const sessionExpiresAt = Number(localStorage.getItem('globyedu_sessionExpiresAt') || 0);
+  const accessTokenExpiresAt = getAccessTokenExpiresAt(token);
+  const verificationScope = role === 'teacher' ? 'teacher-academic' : normalizedSection;
+  const verificationKey = JSON.stringify([schoolId, token, role, sessionExpiresAt, verificationScope]);
+  const contextIsCurrent = () => (
+    localStorage.getItem('globyedu_schoolId') === schoolId &&
+    getAccessToken() === token &&
+    getUserRole() === role &&
+    (!accessTokenExpiresAt || accessTokenExpiresAt > Date.now()) &&
+    (!sessionExpiresAt || sessionExpiresAt > Date.now())
+  );
+  let result;
   try {
-    const result = normalizedSection === 'academic'
-      ? await fetchAcademicDashboardData(token, schoolId)
-      : normalizedSection === 'overview'
-        ? await fetchSchoolSummary(token, schoolId)
-        : normalizedSection === 'admissions'
-          ? await fetchAdmissions(token, schoolId)
-      : await fetchSchoolDetails(token, schoolId);
+    const cached = schoolAccessVerificationCache;
+    if (
+      cached?.key === verificationKey &&
+      cached.expiresAt > Date.now() &&
+      contextIsCurrent()
+    ) {
+      result = cached.result;
+    } else {
+      let request = schoolAccessVerificationRequests.get(verificationKey);
+      if (!request) {
+        renderSchoolAccessCheckingPage();
+        request = role === 'teacher'
+          ? fetchAcademicDashboardData(token, schoolId)
+          : normalizedSection === 'academic'
+            ? fetchAcademicDashboardData(token, schoolId)
+            : normalizedSection === 'overview'
+              ? fetchSchoolSummary(token, schoolId)
+              : normalizedSection === 'admissions'
+                ? fetchAdmissions(token, schoolId)
+                : fetchSchoolDetails(token, schoolId);
+        schoolAccessVerificationRequests.set(verificationKey, request);
+      }
+      try {
+        result = await request;
+      } finally {
+        if (schoolAccessVerificationRequests.get(verificationKey) === request) {
+          schoolAccessVerificationRequests.delete(verificationKey);
+        }
+      }
+    }
+
     if (navigationId !== routeGeneration) return { stale: true };
-    if (!result.ok || result.data?.status !== 'ok' || (
+    if (!contextIsCurrent()) {
+      clearSchoolAccessVerificationCache();
+      if (navigationId === routeGeneration) void route();
+      return { stale: true };
+    }
+    const requiresSchoolData = role === 'teacher' || (
       normalizedSection !== 'overview' &&
-      normalizedSection !== 'admissions' &&
-      !result.data.school
-    )) {
+      normalizedSection !== 'admissions'
+    );
+    if (!result.ok || result.data?.status !== 'ok' || (requiresSchoolData && !result.data.school)) {
       const restrictionMessage = String(result.data?.message || result.data?.error || '');
       const restrictionCode = String(result.data?.code || '');
       const suspensionCode = restrictionCode === 'SUBSCRIPTION_EXPIRED' || /expired/i.test(restrictionMessage)
@@ -257,30 +310,35 @@ async function ensureSchoolAccessIsActive(navigationId = routeGeneration, sectio
         : restrictionCode === 'ACCOUNT_SUSPENDED' || restrictionCode === 'SCHOOL_SUSPENDED' || /suspended|blocked|inactive/i.test(restrictionMessage)
           ? 'SCHOOL_SUSPENDED'
           : '';
+      clearSchoolAccessVerificationCache();
       return {
         blocked: true,
         ...(suspensionCode ? { suspension: { code: suspensionCode } } : {}),
       };
     }
 
-    if (normalizedSection !== 'overview' && normalizedSection !== 'admissions') {
+    if (role === 'teacher' || (normalizedSection !== 'overview' && normalizedSection !== 'admissions')) {
       const school = result.data.school || {};
       const schoolStatus = String(school.schoolStatus || school.status || 'active').trim().toLowerCase();
       const subscriptionStatus = String(school.subscriptionStatus || '').trim().toLowerCase();
       if (['suspended', 'inactive', 'blocked', 'disabled'].includes(schoolStatus) || ['expired', 'suspended', 'inactive', 'blocked', 'disabled'].includes(subscriptionStatus)) {
+        clearSchoolAccessVerificationCache();
         return {
           blocked: true,
           suspension: { code: subscriptionStatus === 'expired' ? 'SUBSCRIPTION_EXPIRED' : 'SCHOOL_SUSPENDED' },
         };
       }
     }
-    if (
-      localStorage.getItem('globyedu_schoolId') !== schoolId ||
-      getAccessToken() !== token ||
-      getUserRole() !== role
-    ) {
+    if (!contextIsCurrent()) {
+      clearSchoolAccessVerificationCache();
       return { blocked: true };
     }
+    const validUntil = Math.min(
+      Date.now() + SCHOOL_ACCESS_VERIFICATION_TTL_MS,
+      accessTokenExpiresAt || Number.POSITIVE_INFINITY,
+      sessionExpiresAt || Number.POSITIVE_INFINITY,
+    );
+    schoolAccessVerificationCache = { key: verificationKey, result, expiresAt: validUntil };
     return {
       schoolResult: result,
       admissionsResult: normalizedSection === 'admissions' ? result : null,
@@ -288,8 +346,10 @@ async function ensureSchoolAccessIsActive(navigationId = routeGeneration, sectio
       token,
       role,
       navigationId,
+      verifiedUntil: validUntil,
     };
   } catch {
+    clearSchoolAccessVerificationCache();
     return { blocked: true };
   }
 }
@@ -2126,7 +2186,7 @@ async function renderRolePage(role = 'super_admin', section = 'overview', naviga
     return;
   }
   if (token && schoolId) {
-    const result = validatedSchoolContext
+    const result = validatedSchoolContext && role !== 'teacher'
       ? validatedSchoolContext.schoolResult
       : await fetchSchoolDetails(token, schoolId);
     if (navigationId !== routeGeneration) return;
@@ -7327,6 +7387,7 @@ function requireAuth() {
 function clearAuthenticationState() {
   if (accessTokenRefreshTimer) window.clearTimeout(accessTokenRefreshTimer);
   accessTokenRefreshTimer = null;
+  clearSchoolAccessVerificationCache();
   document.dispatchEvent(new CustomEvent('globyedu-clear-protected-dashboard-cache'));
   localStorage.removeItem('globyedu_accessToken');
   localStorage.removeItem('globyedu_userRole');

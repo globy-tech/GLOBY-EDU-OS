@@ -96,6 +96,7 @@ describe('login experience', () => {
     const ensureEnd = mainSource.indexOf('\nconst TEACHER_ASSIGNABLE_CLASS_OPTIONS', ensureStart);
     const ensureSource = mainSource.slice(ensureStart, ensureEnd);
 
+    expect(ensureSource).toContain("role === 'teacher'");
     expect(ensureSource).toContain(": normalizedSection === 'overview'");
     expect(ensureSource).toContain('fetchSchoolSummary(token, schoolId)');
     expect(ensureSource).toContain(": normalizedSection === 'admissions'");
