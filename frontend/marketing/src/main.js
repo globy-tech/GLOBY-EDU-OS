@@ -7285,16 +7285,20 @@ function isAuthenticated() {
 }
 
 function getAccessTokenExpiresAt(token = getAccessToken()) {
+  const payload = getAccessTokenPayload(token);
+  const expiresAt = Number(payload?.exp) * 1000;
+  return Number.isFinite(expiresAt) && expiresAt > 0 ? expiresAt : 0;
+}
+
+function getAccessTokenPayload(token = getAccessToken()) {
   try {
     const encodedPayload = String(token || '').split('.')[1];
-    if (!encodedPayload) return 0;
+    if (!encodedPayload) return null;
     const normalizedPayload = encodedPayload.replace(/-/g, '+').replace(/_/g, '/')
       .padEnd(Math.ceil(encodedPayload.length / 4) * 4, '=');
-    const payload = JSON.parse(atob(normalizedPayload));
-    const expiresAt = Number(payload.exp) * 1000;
-    return Number.isFinite(expiresAt) && expiresAt > 0 ? expiresAt : 0;
+    return JSON.parse(atob(normalizedPayload));
   } catch {
-    return 0;
+    return null;
   }
 }
 
@@ -7330,6 +7334,23 @@ async function refreshAccessToken() {
       localStorage.setItem('globyedu_accessToken', result.data.accessToken);
       scheduleAccessTokenRefresh();
       return;
+    }
+    if (result.status === 404) {
+      const tokenExpiresAt = getAccessTokenExpiresAt();
+      const expiresAt = tokenExpiresAt ? Math.min(tokenExpiresAt, sessionExpiresAt) : sessionExpiresAt;
+      if (expiresAt > Date.now()) {
+        console.warn('Session refresh is unavailable; the current session will end when it expires.');
+        const tokenAtFailure = getAccessToken();
+        accessTokenRefreshTimer = window.setTimeout(() => {
+          if (
+            getAccessToken() !== tokenAtFailure ||
+            Number(localStorage.getItem('globyedu_sessionExpiresAt') || 0) !== sessionExpiresAt
+          ) return;
+          clearAuthenticationState();
+          if (location.hash !== '#/login') location.hash = '#/login';
+        }, expiresAt - Date.now());
+        return;
+      }
     }
     if (result.status < 500) {
       clearAuthenticationState();

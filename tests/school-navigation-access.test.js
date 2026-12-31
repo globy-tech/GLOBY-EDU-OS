@@ -21,6 +21,11 @@ const accessCheck = readFunction(
   'async function ensureSchoolAccessIsActive',
   'const TEACHER_ASSIGNABLE_CLASS_OPTIONS',
 );
+const refreshAccessToken = readFunction(
+  mainSource,
+  'async function refreshAccessToken()',
+  'function getDashboardPathForRole',
+);
 const schoolRenderer = mainSource.match(/async function renderSchoolDashboardPage[\s\S]*?(?=\n\/\/ Theme toggle handler)/)?.[0] || '';
 const roleRenderer = mainSource.match(/async function renderRolePage[\s\S]*?(?=\nfunction normalizeSchoolSection)/)?.[0] || '';
 const route = mainSource.match(/async function route\(\) \{[\s\S]*?(?=\nfunction attachAdminHandlers)/)?.[0] || '';
@@ -175,6 +180,47 @@ describe('protected school navigation access', () => {
     expect(location.hash).toBe('#/login');
   });
 
+  it('keeps a valid session after a missing refresh route, then signs out at token expiry', async () => {
+    const startedAt = Date.now();
+    const harness = createRefreshHarness({ ok: false, status: 404, data: {} });
+
+    await harness.run();
+
+    expect(harness.clearAuthenticationState).not.toHaveBeenCalled();
+    expect(harness.location.hash).toBe('#/role/teacher/reports');
+    expect(harness.window.setTimeout).toHaveBeenCalledTimes(1);
+    const expiryDelay = harness.window.setTimeout.mock.calls[0][1];
+    expect(expiryDelay).toBeLessThanOrEqual(harness.sessionExpiresAt - startedAt);
+    expect(expiryDelay).toBeGreaterThan(harness.sessionExpiresAt - Date.now() - 1000);
+    expect(harness.console.warn).toHaveBeenCalledTimes(1);
+
+    harness.expireSession();
+
+    expect(harness.clearAuthenticationState).toHaveBeenCalledTimes(1);
+    expect(harness.location.hash).toBe('#/login');
+  });
+
+  it.each([400, 401])('still signs out immediately for an invalid refresh session (HTTP %s)', async (status) => {
+    const harness = createRefreshHarness({ ok: false, status, data: {} });
+
+    await harness.run();
+
+    expect(harness.clearAuthenticationState).toHaveBeenCalledTimes(1);
+    expect(harness.location.hash).toBe('#/login');
+    expect(harness.window.setTimeout).not.toHaveBeenCalled();
+  });
+
+  it('does not let a missing-refresh timer sign out a subsequently replaced session', async () => {
+    const harness = createRefreshHarness({ ok: false, status: 404, data: {} });
+
+    await harness.run();
+    harness.identity.set('globyedu_accessToken', 'new-token');
+    harness.expireSession();
+
+    expect(harness.clearAuthenticationState).not.toHaveBeenCalled();
+    expect(harness.location.hash).toBe('#/role/teacher/reports');
+  });
+
   it('loads Academic navigation through one compact request and preserves stale-navigation checks', () => {
     expect(accessCheck).toContain("normalizedSection === 'academic'");
     expect(accessCheck).toContain('fetchAcademicDashboardData(token, schoolId)');
@@ -310,5 +356,52 @@ function createAccessHarness({
         identity.set(storageKey, String(value));
       });
     },
+  };
+}
+
+function createRefreshHarness(refreshResult) {
+  const sessionExpiresAt = Date.now() + 60 * 1000;
+  const identity = new Map([
+    ['globyedu_accessToken', 'current-token'],
+    ['globyedu_sessionExpiresAt', String(sessionExpiresAt)],
+  ]);
+  const clearAuthenticationState = jest.fn();
+  const location = { hash: '#/role/teacher/reports' };
+  let expireSession;
+  const window = {
+    setTimeout: jest.fn((callback) => {
+      expireSession = callback;
+      return 1;
+    }),
+  };
+  const console = { warn: jest.fn(), error: jest.fn() };
+  const sandbox = {
+    Date,
+    Math,
+    Number,
+    accessTokenRefreshTimer: null,
+    localStorage: { getItem: (key) => identity.get(key) || null },
+    getAccessToken: () => identity.get('globyedu_accessToken') || null,
+    getAccessTokenExpiresAt: () => sessionExpiresAt,
+    refreshAuthSession: jest.fn().mockResolvedValue(refreshResult),
+    clearAuthenticationState,
+    window,
+    location,
+    console,
+  };
+  vm.createContext(sandbox);
+  vm.runInContext(
+    `${refreshAccessToken}\nglobalThis.runRefresh = refreshAccessToken;`,
+    sandbox,
+  );
+  return {
+    run: () => sandbox.runRefresh(),
+    identity,
+    clearAuthenticationState,
+    location,
+    window,
+    console,
+    sessionExpiresAt,
+    expireSession: () => expireSession?.(),
   };
 }
