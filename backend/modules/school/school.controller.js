@@ -540,6 +540,45 @@ router.delete('/:schoolId/support-tickets/:ticketId', authMiddleware, tenantMidd
   }
 });
 
+router.get('/:schoolId/timetable', authMiddleware, tenantMiddleware, roleGuard(['school_head', 'school_authority', 'teacher', 'super_admin']), async (req, res) => {
+  try {
+    const timetable = await schoolService.listTeacherTimetable(req.params.schoolId, req.user || {}, req.query || {});
+    return res.json({ status: 'ok', ...timetable });
+  } catch (err) {
+    return res.status(err.statusCode || 400).json({ status: 'error', code: err.code, message: err.message });
+  }
+});
+
+router.post('/:schoolId/timetable', authMiddleware, tenantMiddleware, roleGuard(['school_head', 'school_authority', 'super_admin']), async (req, res) => {
+  try {
+    const entry = await schoolService.createTimetableEntry(req.params.schoolId, req.body || {}, req.user || {});
+    await auditSchoolAction(req, { action: 'timetable.entry.created', resourceType: 'timetable-entry', resourceId: entry.id });
+    return res.status(201).json({ status: 'ok', entry });
+  } catch (err) {
+    return res.status(err.statusCode || 400).json({ status: 'error', code: err.code, message: err.message });
+  }
+});
+
+router.put('/:schoolId/timetable/:entryId', authMiddleware, tenantMiddleware, roleGuard(['school_head', 'school_authority', 'super_admin']), async (req, res) => {
+  try {
+    const entry = await schoolService.updateTimetableEntry(req.params.schoolId, req.params.entryId, req.body || {}, req.user || {});
+    await auditSchoolAction(req, { action: 'timetable.entry.updated', resourceType: 'timetable-entry', resourceId: entry.id });
+    return res.json({ status: 'ok', entry });
+  } catch (err) {
+    return res.status(err.statusCode || 400).json({ status: 'error', code: err.code, message: err.message });
+  }
+});
+
+router.delete('/:schoolId/timetable/:entryId', authMiddleware, tenantMiddleware, roleGuard(['school_head', 'school_authority', 'super_admin']), async (req, res) => {
+  try {
+    const entry = await schoolService.deleteTimetableEntry(req.params.schoolId, req.params.entryId, req.user || {});
+    await auditSchoolAction(req, { action: 'timetable.entry.deleted', resourceType: 'timetable-entry', resourceId: entry.id });
+    return res.json({ status: 'ok', entry });
+  } catch (err) {
+    return res.status(err.statusCode || 400).json({ status: 'error', code: err.code, message: err.message });
+  }
+});
+
 router.get('/:schoolId/academic-dashboard', authMiddleware, tenantMiddleware, roleGuard(['school_head', 'school_authority', 'teacher', 'super_admin']), async (req, res) => {
   try {
     const response = await schoolService.getAcademicDashboardData(

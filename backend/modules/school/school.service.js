@@ -2196,6 +2196,297 @@ function financeRequestHash(value) {
   return crypto.createHash('sha256').update(JSON.stringify(value)).digest('hex');
 }
 
+function timetableError(message, statusCode = 400) {
+  const error = new Error(message);
+  error.statusCode = statusCode;
+  return error;
+}
+
+function getTimetableEntries(school = {}) {
+  const academicStructure = school.academicStructure && typeof school.academicStructure === 'object'
+    ? school.academicStructure
+    : {};
+  const entries = Array.isArray(academicStructure.timetable)
+    ? academicStructure.timetable
+    : Array.isArray(school.timetable)
+      ? school.timetable
+      : [];
+  return entries.filter((entry) => entry && typeof entry === 'object');
+}
+
+function normalizeTimetableDay(value) {
+  const map = new Map([
+    ['1', 'Monday'], ['monday', 'Monday'], ['mon', 'Monday'],
+    ['2', 'Tuesday'], ['tuesday', 'Tuesday'], ['tue', 'Tuesday'], ['tues', 'Tuesday'],
+    ['3', 'Wednesday'], ['wednesday', 'Wednesday'], ['wed', 'Wednesday'],
+    ['4', 'Thursday'], ['thursday', 'Thursday'], ['thu', 'Thursday'], ['thur', 'Thursday'], ['thurs', 'Thursday'],
+    ['5', 'Friday'], ['friday', 'Friday'], ['fri', 'Friday'],
+    ['6', 'Saturday'], ['saturday', 'Saturday'], ['sat', 'Saturday'],
+    ['7', 'Sunday'], ['sunday', 'Sunday'], ['sun', 'Sunday'],
+  ]);
+  return map.get(String(value || '').trim().toLowerCase()) || null;
+}
+
+function normalizeTimetableTime(value, fieldName) {
+  const time = String(value || '').trim();
+  if (!/^([01]\d|2[0-3]):[0-5]\d$/.test(time)) {
+    throw timetableError(`${fieldName} must use 24-hour HH:mm format.`);
+  }
+  return time;
+}
+
+function resolveTimetableReference(records, values, fieldName) {
+  const normalized = values.map((value) => String(value || '').trim().toLowerCase()).filter(Boolean);
+  const match = (Array.isArray(records) ? records : []).find((record) => [
+    record.id, record.classId, record.teacherId, record.studentId, record.termId,
+    record.academicYearId, record.name, record.label, record.title, record.code,
+    record.email, record.username,
+  ].some((value) => normalized.includes(String(value || '').trim().toLowerCase())) );
+  if (!match) throw timetableError(`${fieldName} does not belong to this school.`);
+  return match;
+}
+
+async function assertTimetableAuthorityActor(schoolId, actor = {}) {
+  const roles = getUserRoleList(actor);
+  const isPlatformAdmin = roles.includes('super_admin') && actor.platformAdmin === true && !actor.tenantId && !actor.schoolId;
+  if (!isPlatformAdmin && !roles.some((role) => ['school_authority', 'school_head'].includes(role))) {
+    throw timetableError('Only School Authority can manage the timetable.', 403);
+  }
+  if (!isPlatformAdmin) {
+    if (prisma && !prisma.__stub && !firebaseCore.isFirebaseCoreMode()) {
+      const tenant = await getSchoolBySchoolId(schoolId);
+      if (!tenant ||
+          String(tenant.schoolId || '').trim() !== String(schoolId).trim() ||
+          String(actor.tenantId || '').trim() !== String(tenant.id || '').trim()) {
+        throw timetableError('School does not match the authenticated account.', 403);
+      }
+      return tenant;
+    }
+
+    const actorTenant = String(actor.tenantId || actor.schoolId || '').trim();
+    if (!actorTenant || actorTenant !== String(schoolId).trim()) {
+      throw timetableError('School does not match the authenticated account.', 403);
+    }
+  }
+  return null;
+}
+
+function normalizeTimetableEntry(school, payload = {}, existing = null) {
+  const dayOfWeek = normalizeTimetableDay(payload.dayOfWeek ?? payload.day);
+  if (!dayOfWeek) throw timetableError('dayOfWeek must be Monday through Sunday or a valid day number.');
+  const startTime = normalizeTimetableTime(payload.startTime, 'startTime');
+  const endTime = normalizeTimetableTime(payload.endTime, 'endTime');
+  if (endTime <= startTime) throw timetableError('endTime must be later than startTime.');
+
+  const subject = String(payload.subject || '').trim();
+  if (!subject) throw timetableError('Subject is required.');
+
+  const classId = String(payload.classId || payload.class || existing?.classId || '').trim();
+  if (!classId) throw timetableError('classId is required.');
+  const classRecord = resolveTimetableReference(
+    school.classes,
+    [classId, payload.className, existing?.className],
+    'Class',
+  );
+  const resolvedClassId = String(classRecord.classId || classRecord.id || '').trim();
+
+  const teacherId = String(payload.teacherId || existing?.teacherId || '').trim();
+  if (!teacherId) throw timetableError('teacherId is required.');
+  const teacherRecord = resolveTimetableReference(
+    [...(Array.isArray(school.teachers) ? school.teachers : []), ...(Array.isArray(school.users) ? school.users : [])],
+    [teacherId, payload.teacherEmail, existing?.teacherEmail],
+    'Teacher',
+  );
+  const resolvedTeacherId = String(teacherRecord.teacherId || teacherRecord.id || teacherRecord.username || teacherRecord.email || '').trim();
+
+  const academicYears = Array.isArray(school.academicYears) ? school.academicYears : [];
+  const terms = Array.isArray(school.terms) ? school.terms : [];
+  const academicYearValue = String(payload.academicYearId || payload.academicYear || existing?.academicYearId || existing?.academicYear || school.academicYear || '').trim();
+  let academicYearRecord = null;
+  if (academicYearValue) {
+    academicYearRecord = resolveTimetableReference(academicYears, [academicYearValue], 'Academic year');
+  }
+  const termValue = String(payload.termId || payload.term || existing?.termId || existing?.term || school.currentTerm || '').trim();
+  let termRecord = null;
+  if (termValue) {
+    termRecord = resolveTimetableReference(terms, [termValue], 'Term');
+    const termAcademicYearId = String(termRecord.academicYearId || '').trim();
+    if (academicYearRecord) {
+      const academicYearId = String(academicYearRecord.id || academicYearRecord.academicYearId || '').trim();
+      if (termAcademicYearId && academicYearId && termAcademicYearId !== academicYearId) {
+        throw timetableError('Term does not belong to the selected academic year.');
+      }
+    }
+  }
+
+  const effectiveFrom = String(payload.effectiveFrom || existing?.effectiveFrom || '').trim();
+  const effectiveTo = String(payload.effectiveTo || existing?.effectiveTo || '').trim();
+  for (const [label, date] of [['effectiveFrom', effectiveFrom], ['effectiveTo', effectiveTo]]) {
+    if (date && (!/^\d{4}-\d{2}-\d{2}$/.test(date) || Number.isNaN(Date.parse(`${date}T00:00:00Z`)))) {
+      throw timetableError(`${label} must use YYYY-MM-DD format.`);
+    }
+  }
+  if (effectiveFrom && effectiveTo && effectiveTo < effectiveFrom) {
+    throw timetableError('effectiveTo must not be earlier than effectiveFrom.');
+  }
+
+  const classroom = String(payload.classroom || payload.room || existing?.classroom || '').trim();
+  return {
+    id: existing?.id || crypto.randomUUID(),
+    teacherId: resolvedTeacherId,
+    classId: resolvedClassId,
+    className: String(payload.className || classRecord.name || classRecord.className || resolvedClassId).trim(),
+    subject,
+    classroom: classroom || null,
+    dayOfWeek,
+    startTime,
+    endTime,
+    academicYearId: academicYearRecord ? String(academicYearRecord.id || academicYearRecord.academicYearId || '').trim() : null,
+    academicYear: academicYearRecord ? String(academicYearRecord.label || academicYearRecord.name || academicYearRecord.title || '').trim() : (academicYearValue || null),
+    termId: termRecord ? String(termRecord.id || termRecord.termId || '').trim() : null,
+    term: termRecord ? String(termRecord.label || termRecord.name || termRecord.title || '').trim() : (termValue || null),
+    effectiveFrom: effectiveFrom || null,
+    effectiveTo: effectiveTo || null,
+    status: String(payload.status || existing?.status || 'active').trim().toLowerCase() === 'inactive' ? 'inactive' : 'active',
+  };
+}
+
+async function mutateSchoolTimetable(schoolId, mutate, actor) {
+  const authorizedSchool = await assertTimetableAuthorityActor(schoolId, actor);
+  const school = authorizedSchool || await getSchoolBySchoolId(schoolId);
+  if (!school) throw timetableError('School not found.', 404);
+  const current = getTimetableEntries(school);
+  const result = mutate(school, current);
+  const academicStructure = school.academicStructure && typeof school.academicStructure === 'object'
+    ? school.academicStructure
+    : {};
+  await updateSchool(school.id || school.schoolId || schoolId, {
+    academicStructure: { ...academicStructure, timetable: result.entries },
+  });
+  return result.entry || result.entries;
+}
+
+async function listTeacherTimetable(schoolId, actor = {}, query = {}) {
+  const roles = getUserRoleList(actor);
+  const isTeacher = roles.includes('teacher');
+  const isAuthority = roles.some((role) => ['school_authority', 'school_head', 'super_admin'].includes(role));
+  if (!isTeacher && !isAuthority) throw timetableError('You do not have permission to view the timetable.', 403);
+  if (!actor.tenantId && !actor.schoolId && !roles.includes('super_admin')) {
+    throw timetableError('School tenant context is required.', 403);
+  }
+  const school = await getSchoolBySchoolId(schoolId);
+  if (!school) throw timetableError('School not found.', 404);
+
+  let entries = getTimetableEntries(school).filter((entry) => String(entry.status || 'active').toLowerCase() !== 'inactive');
+  if (isTeacher) {
+    const view = getTeacherSchoolView(school, actor);
+    if (!view?.teacherProfile) throw timetableError('Teacher profile not found.', 403);
+    const teacher = view.teacherProfile;
+    const identifiers = new Set([
+      ...getTeacherActorIdentifiers(actor),
+      teacher.id, teacher.teacherId, teacher.username, teacher.email,
+    ].flatMap(getIdentityAliases));
+    const assignedClassIds = new Set(view.classes.map((entry) => String(entry.classId || entry.id || '').trim().toLowerCase()).filter(Boolean));
+    const assignedSubjects = new Set(normalizeArray(teacher.assignedSubjects).map((value) => String(value).trim().toLowerCase()).filter(Boolean));
+    entries = entries.filter((entry) => {
+      const entryTeacherIdentifiers = [entry.teacherId, entry.teacherEmail, entry.teacherUsername]
+        .filter(Boolean).flatMap(getIdentityAliases);
+      if (!entryTeacherIdentifiers.some((value) => identifiers.has(value))) return false;
+      const entryClassId = String(entry.classId || '').trim().toLowerCase();
+      if (entryClassId && !assignedClassIds.has(entryClassId)) return false;
+      const subject = String(entry.subject || '').trim().toLowerCase();
+      return !subject || !assignedSubjects.size || assignedSubjects.has(subject);
+    });
+  }
+
+  const academicYearFilter = String(query.academicYearId || query.academicYear || '').trim();
+  const termFilter = String(query.termId || query.term || '').trim();
+  if (academicYearFilter) {
+    entries = entries.filter((entry) => [entry.academicYearId, entry.academicYear]
+      .filter(Boolean).some((value) => String(value).toLowerCase() === academicYearFilter.toLowerCase()));
+  }
+  if (termFilter) {
+    entries = entries.filter((entry) => [entry.termId, entry.term]
+      .filter(Boolean).some((value) => String(value).toLowerCase() === termFilter.toLowerCase()));
+  }
+  const weekStart = String(query.weekStart || '').trim();
+  if (weekStart) {
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(weekStart) || Number.isNaN(Date.parse(`${weekStart}T00:00:00Z`))) {
+      throw timetableError('weekStart must use YYYY-MM-DD format.');
+    }
+    const weekStartDate = new Date(`${weekStart}T00:00:00Z`);
+    const weekEndDate = new Date(weekStartDate.getTime() + 6 * 24 * 60 * 60 * 1000);
+    const weekEnd = weekEndDate.toISOString().slice(0, 10);
+    entries = entries.filter((entry) => {
+      if (entry.effectiveFrom && entry.effectiveFrom > weekEnd) return false;
+      if (entry.effectiveTo && entry.effectiveTo < weekStart) return false;
+      return true;
+    });
+  }
+
+  const dayOrder = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday'];
+  entries.sort((left, right) => {
+    const day = dayOrder.indexOf(left.dayOfWeek) - dayOrder.indexOf(right.dayOfWeek);
+    return day || String(left.startTime || '').localeCompare(String(right.startTime || ''));
+  });
+  const academicYears = Array.isArray(school.academicYears) ? school.academicYears : [];
+  const terms = Array.isArray(school.terms) ? school.terms : [];
+  const activeAcademicYear = academicYears.find((entry) => String(entry.status || '').toLowerCase() === 'active')
+    || (academicYears[0] || null);
+  const activeTerm = terms.find((entry) => String(entry.status || '').toLowerCase() === 'active')
+    || (terms[0] || null);
+  return {
+    entries,
+    timeZone: school.timezone || 'UTC',
+    academicYear: activeAcademicYear
+      ? { id: activeAcademicYear.id || activeAcademicYear.academicYearId || null, label: activeAcademicYear.label || activeAcademicYear.name || '' }
+      : null,
+    term: activeTerm
+      ? { id: activeTerm.id || activeTerm.termId || null, label: activeTerm.label || activeTerm.name || '' }
+      : null,
+  };
+}
+
+async function createTimetableEntry(schoolId, payload = {}, actor = {}) {
+  return mutateSchoolTimetable(schoolId, (school, entries) => {
+    const entry = normalizeTimetableEntry(school, payload);
+    const conflict = entries.find((existing) => String(existing.status || 'active').toLowerCase() === 'active'
+      && existing.dayOfWeek === entry.dayOfWeek
+      && existing.startTime === entry.startTime
+      && existing.classId === entry.classId
+      && existing.termId === entry.termId);
+    if (conflict) throw timetableError('A timetable entry already occupies this class period.', 409);
+    return { entries: [...entries, entry], entry };
+  }, actor);
+}
+
+async function updateTimetableEntry(schoolId, entryId, payload = {}, actor = {}) {
+  return mutateSchoolTimetable(schoolId, (school, entries) => {
+    const index = entries.findIndex((entry) => String(entry.id) === String(entryId));
+    if (index === -1) throw timetableError('Timetable entry not found.', 404);
+    const entry = normalizeTimetableEntry(school, payload, entries[index]);
+    const conflict = entries.find((existing, existingIndex) => existingIndex !== index
+      && String(existing.status || 'active').toLowerCase() === 'active'
+      && existing.dayOfWeek === entry.dayOfWeek
+      && existing.startTime === entry.startTime
+      && existing.classId === entry.classId
+      && existing.termId === entry.termId);
+    if (conflict) throw timetableError('A timetable entry already occupies this class period.', 409);
+    const next = [...entries];
+    next[index] = entry;
+    return { entries: next, entry };
+  }, actor);
+}
+
+async function deleteTimetableEntry(schoolId, entryId, actor = {}) {
+  return mutateSchoolTimetable(schoolId, (_school, entries) => {
+    const index = entries.findIndex((entry) => String(entry.id) === String(entryId));
+    if (index === -1) throw timetableError('Timetable entry not found.', 404);
+    const next = entries.filter((_, existingIndex) => existingIndex !== index);
+    return { entries: next, entry: entries[index] };
+  }, actor);
+}
+
 function sanitizeFinanceRecord(record = {}) {
   const { idempotencyHash, requestHash, ...safeRecord } = record;
   return safeRecord;
@@ -6954,6 +7245,10 @@ module.exports = {
   isSchoolAccessAllowed,
   getStudentSchoolView,
   getTeacherSchoolView,
+  listTeacherTimetable,
+  createTimetableEntry,
+  updateTimetableEntry,
+  deleteTimetableEntry,
   listSchoolCalendarEvents,
   createSchoolCalendarEvent,
   updateSchoolCalendarEvent,

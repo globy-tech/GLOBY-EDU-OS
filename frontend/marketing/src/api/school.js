@@ -176,6 +176,34 @@ export async function updateSchoolCalendarEvent(token, schoolId, eventId, payloa
   );
 }
 
+export async function fetchTeacherTimetable(token, schoolId, query = {}) {
+  const params = new URLSearchParams();
+  if (query.academicYearId) params.set('academicYearId', query.academicYearId);
+  if (query.academicYear) params.set('academicYear', query.academicYear);
+  if (query.termId) params.set('termId', query.termId);
+  if (query.term) params.set('term', query.term);
+  if (query.weekStart) params.set('weekStart', query.weekStart);
+  const suffix = params.toString() ? `?${params.toString()}` : '';
+  return getJson(`/api/v1/schools/${encodeURIComponent(schoolId)}/timetable${suffix}`, token);
+}
+
+export async function createTimetableEntry(token, schoolId, payload) {
+  return postJson(`/api/v1/schools/${encodeURIComponent(schoolId)}/timetable`, payload, token, { queueOffline: false });
+}
+
+export async function updateTimetableEntry(token, schoolId, entryId, payload) {
+  return putJson(
+    `/api/v1/schools/${encodeURIComponent(schoolId)}/timetable/${encodeURIComponent(entryId)}`,
+    payload,
+    token,
+    { queueOffline: false },
+  );
+}
+
+export async function deleteTimetableEntry(token, schoolId, entryId) {
+  return deleteJson(`/api/v1/schools/${encodeURIComponent(schoolId)}/timetable/${encodeURIComponent(entryId)}`, token, null, { queueOffline: false });
+}
+
 export async function fetchTeacherAttendanceTasks(token, schoolId, date = '') {
   const query = date ? `?date=${encodeURIComponent(date)}` : '';
   return getJson(`/api/v1/schools/${encodeURIComponent(schoolId)}/attendance-tasks${query}`, token);
