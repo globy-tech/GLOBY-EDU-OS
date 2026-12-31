@@ -164,4 +164,11 @@ assert.equal(publicHoliday.coverage.pending, 1);
     expect(mainSource).toContain('fetchTeacherAttendanceTasks(token, schoolId, date)');
     expect(apiSource).toContain('/attendance-tasks');
   });
+  it('shows the actual pending Teacher attendance task count', () => {
+    const mainSource = fs.readFileSync(path.join(__dirname, '..', 'frontend', 'marketing', 'src', 'main.js'), 'utf8');
+    const pageSource = fs.readFileSync(path.join(__dirname, '..', 'frontend', 'marketing', 'src', 'pages', 'school-dashboard.js'), 'utf8');
+    expect(mainSource).toContain('attendanceTasks: schoolData.attendanceTasks,');
+    expect(pageSource).toContain("attendanceTasks.tasks.filter((task) => String(task.status || '').toLowerCase() === 'pending').length");
+    expect(pageSource).toContain('${pendingTaskCount}');
+  });
 });

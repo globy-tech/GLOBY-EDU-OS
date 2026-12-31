@@ -2277,6 +2277,7 @@ async function renderRolePage(role = 'super_admin', section = 'overview', naviga
       students: schoolData.students,
       messages: schoolData.messages,
       announcements: schoolData.announcements,
+      attendanceTasks: schoolData.attendanceTasks,
       teacherProfile: schoolData.teachers[0] || null,
       schoolDataLoadError,
       examRecords: schoolData.examRecords || [],

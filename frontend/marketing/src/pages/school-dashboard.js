@@ -1703,6 +1703,9 @@ export function TeacherDashboard(section = 'overview', teacherData = {}) {
   const lessons = Array.isArray(teacherData.lessons) ? teacherData.lessons : [];
   const profile = teacherData.teacherProfile || {};
   const attendanceTasks = teacherData.attendanceTasks || { date: teacherData.schoolLocalDate || '', tasks: [], dayType: 'instructional_weekday' };
+  const pendingTaskCount = Array.isArray(attendanceTasks.tasks)
+    ? attendanceTasks.tasks.filter((task) => String(task.status || '').toLowerCase() === 'pending').length
+    : 0;
   const calendarEvents = Array.isArray(teacherData.schoolCalendarEvents) ? teacherData.schoolCalendarEvents : [];
   const upcomingClosures = calendarEvents.filter((entry) => (
     entry.schoolClosure === true
@@ -1783,7 +1786,7 @@ export function TeacherDashboard(section = 'overview', teacherData = {}) {
           </div>
           <div class="rounded-2xl bg-amber-50 p-4">
             <p class="text-sm font-semibold text-slate-700">Pending Tasks</p>
-            <p class="mt-3 text-3xl font-bold text-amber-700">${activeSection === 'lessons' || activeSection === 'reports' ? '—' : '0'}</p>
+            <p class="mt-3 text-3xl font-bold text-amber-700">${pendingTaskCount}</p>
           </div>
         </div>
 
